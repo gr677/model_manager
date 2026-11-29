@@ -78,7 +78,15 @@ interface DiagramCanvasProps {
   onDropNewShape: (shapeTemplateId: string, canvasX: number, canvasY: number) => void;
   onUpdateNodeLabel?: (nodeId: string, label: string) => void;
   onUpdateNodeDescription?: (nodeId: string, description: string) => void;
-  onUpdateNodeContent?: (nodeId: string, updates: { label?: string; description?: string }) => void;
+  onUpdateNodeContent?: (
+    nodeId: string,
+    updates: {
+      label?: string;
+      description?: string;
+      style?: Partial<DiagramNode['style']>;
+      data?: Record<string, any>;
+    }
+  ) => void;
   onAttachImageFile?: (file: File, targetNodeId?: string) => void;
   onOpenNewPageModal?: () => void;
   canDeleteCurrentPage?: boolean;

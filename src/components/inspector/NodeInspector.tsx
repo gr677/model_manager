@@ -61,6 +61,9 @@ import {
   FileCode2,
   ClipboardPaste,
   Eraser,
+  Type,
+  Bold,
+  Italic,
 } from 'lucide-react';
 import { workspaceService } from '../../services/workspaceService';
 import {
@@ -68,6 +71,11 @@ import {
   readImageFileFromNavigatorClipboard,
 } from '../../utils/clipboardImage';
 import { WORD_COLOR_PALETTE, applyWordColorToText } from '../../utils/coloredText';
+import {
+  STICKY_FONT_FAMILIES,
+  STICKY_FONT_SIZES,
+  resolveStickyFont,
+} from '../../utils/stickyNoteFonts';
 import { scriptEvaluationService } from '../../services/scriptEvaluationService';
 import { THEMES } from '../../utils/themeConfig';
 import { getDefaultConnectorStyleForDiagram, CONNECTOR_STYLE_OPTIONS } from '../../utils/diagramConnectorConfig';
@@ -1439,6 +1447,185 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                 ))}
               </div>
 
+              {/* Sticky Note Font Style & Typography */}
+              {(() => {
+                const resolvedFont = resolveStickyFont(selectedNode.style, selectedNode.data);
+                return (
+                  <div className={`pt-2.5 border-t ${isDark ? 'border-amber-500/20' : 'border-amber-200'} space-y-2`}>
+                    <div className="flex items-center justify-between">
+                      <label className={`text-[10px] uppercase font-mono font-bold flex items-center gap-1 ${isDark ? 'text-amber-300' : 'text-amber-900'}`}>
+                        <Type className="w-3 h-3 text-amber-500" />
+                        <span>Font Style &amp; Typography</span>
+                      </label>
+                      <span className={`text-[9px] font-mono ${isDark ? 'text-amber-400/80' : 'text-amber-800/80'}`}>
+                        {resolvedFont.fontFamilyName} · {resolvedFont.sizeId.toUpperCase()}
+                      </span>
+                    </div>
+
+                    {/* Font Families */}
+                    <div className="grid grid-cols-5 gap-1">
+                      {STICKY_FONT_FAMILIES.map(family => {
+                        const isSelectedFamily = resolvedFont.familyId === family.id;
+                        return (
+                          <button
+                            key={family.id}
+                            type="button"
+                            disabled={isReadOnly}
+                            onClick={() => {
+                              onUpdateNode({
+                                ...selectedNode,
+                                style: {
+                                  ...selectedNode.style,
+                                  fontFamily: family.cssFamily,
+                                },
+                                data: {
+                                  ...selectedNode.data,
+                                  fontPreset: family.id,
+                                },
+                              });
+                            }}
+                            className={`px-1 py-1.5 rounded-lg border text-center transition-all cursor-pointer flex flex-col items-center justify-center min-h-[46px] ${
+                              isSelectedFamily
+                                ? isDark
+                                  ? 'bg-amber-500/25 border-amber-400 text-amber-200 shadow-sm ring-1 ring-amber-400/60'
+                                  : 'bg-amber-100 border-amber-500 text-amber-950 font-bold shadow-xs ring-1 ring-amber-500/50'
+                                : isDark
+                                  ? 'bg-slate-950/60 border-slate-800 text-slate-300 hover:bg-slate-900 hover:border-slate-700'
+                                  : 'bg-white/80 border-amber-200/80 text-slate-700 hover:bg-amber-50/60 hover:border-amber-300'
+                            }`}
+                            title={`${family.name}: ${family.description}`}
+                          >
+                            <span
+                              className="text-[13px] leading-tight truncate max-w-full"
+                              style={{ fontFamily: family.cssFamily }}
+                            >
+                              Aa
+                            </span>
+                            <span className="text-[8.5px] font-medium leading-none opacity-80 mt-1 truncate max-w-full">
+                              {family.shortLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Size & Weight Controls */}
+                    <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                      <div className="flex items-center gap-1">
+                        <span className={`text-[9px] uppercase font-mono font-semibold mr-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                          Size:
+                        </span>
+                        <div
+                          className="flex rounded-md p-0.5 border gap-0.5"
+                          style={{
+                            backgroundColor: isDark ? 'rgba(0,0,0,0.3)' : 'rgba(0,0,0,0.06)',
+                            borderColor: isDark ? 'rgba(255,255,255,0.1)' : 'rgba(0,0,0,0.1)',
+                          }}
+                        >
+                          {STICKY_FONT_SIZES.map(s => {
+                            const isSelectedSize = resolvedFont.sizeId === s.id;
+                            return (
+                              <button
+                                key={s.id}
+                                type="button"
+                                disabled={isReadOnly}
+                                onClick={() => {
+                                  onUpdateNode({
+                                    ...selectedNode,
+                                    style: {
+                                      ...selectedNode.style,
+                                      fontSize: s.baseSizePx,
+                                    },
+                                    data: {
+                                      ...selectedNode.data,
+                                      fontSizePreset: s.id,
+                                    },
+                                  });
+                                }}
+                                className={`w-5 h-5 rounded text-[9.5px] font-mono font-bold flex items-center justify-center transition-colors cursor-pointer ${
+                                  isSelectedSize
+                                    ? isDark
+                                      ? 'bg-amber-500 text-slate-950 shadow-xs'
+                                      : 'bg-amber-600 text-white shadow-xs'
+                                    : 'opacity-70 hover:opacity-100'
+                                }`}
+                                title={`Font size: ${s.title}`}
+                              >
+                                {s.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Bold & Italic toggles */}
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={isReadOnly}
+                          onClick={() => {
+                            const nextBold = !resolvedFont.isBold;
+                            onUpdateNode({
+                              ...selectedNode,
+                              style: {
+                                ...selectedNode.style,
+                                fontWeight: nextBold ? 'bold' : 'normal',
+                              },
+                              data: {
+                                ...selectedNode.data,
+                                isBold: nextBold,
+                              },
+                            });
+                          }}
+                          className={`w-6 h-6 rounded flex items-center justify-center text-xs font-bold transition-all cursor-pointer border ${
+                            resolvedFont.isBold
+                              ? isDark
+                                ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-xs'
+                                : 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                              : isDark
+                                ? 'bg-slate-950/70 border-slate-800 text-slate-300 hover:bg-slate-800'
+                                : 'bg-white border-amber-200 text-slate-700 hover:bg-amber-50'
+                          }`}
+                          title={resolvedFont.isBold ? 'Unbold text' : 'Bold text'}
+                        >
+                          <Bold className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isReadOnly}
+                          onClick={() => {
+                            const nextItalic = !resolvedFont.isItalic;
+                            onUpdateNode({
+                              ...selectedNode,
+                              style: {
+                                ...selectedNode.style,
+                                fontStyle: nextItalic ? 'italic' : 'normal',
+                              },
+                              data: {
+                                ...selectedNode.data,
+                                isItalic: nextItalic,
+                              },
+                            });
+                          }}
+                          className={`w-6 h-6 rounded flex items-center justify-center text-xs italic transition-all cursor-pointer border ${
+                            resolvedFont.isItalic
+                              ? isDark
+                                ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-xs'
+                                : 'bg-amber-600 text-white border-amber-700 shadow-xs'
+                              : isDark
+                                ? 'bg-slate-950/70 border-slate-800 text-slate-300 hover:bg-slate-800'
+                                : 'bg-white border-amber-200 text-slate-700 hover:bg-amber-50'
+                          }`}
+                          title={resolvedFont.isItalic ? 'Remove italic' : 'Italic text'}
+                        >
+                          <Italic className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Direct Docs & Notes Content for Sticky Note (Change 4) */}
               <div className={`pt-2 border-t ${isDark ? 'border-amber-500/20' : 'border-amber-200'}`}>
                 <div className="flex items-center justify-between gap-2 mb-1">
@@ -1516,7 +1703,14 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     });
                   }}
                   placeholder="Enter docs, commentary, and notes to show on this sticky note..."
-                  className={`w-full border rounded p-2 text-xs focus:outline-none focus:border-amber-500 disabled:opacity-50 font-sans leading-relaxed ${
+                  style={{
+                    fontFamily: resolveStickyFont(selectedNode.style, selectedNode.data).cssFamily,
+                    fontSize: `${resolveStickyFont(selectedNode.style, selectedNode.data).bodyFontSizePx}px`,
+                    lineHeight: resolveStickyFont(selectedNode.style, selectedNode.data).lineHeight,
+                    fontWeight: resolveStickyFont(selectedNode.style, selectedNode.data).isBold ? 'bold' : 'normal',
+                    fontStyle: resolveStickyFont(selectedNode.style, selectedNode.data).isItalic ? 'italic' : 'normal',
+                  }}
+                  className={`w-full border rounded p-2 focus:outline-none focus:border-amber-500 disabled:opacity-50 leading-relaxed ${
                     isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-amber-300 text-slate-900 shadow-2xs'
                   }`}
                 />

@@ -58,9 +58,21 @@ import {
   ClipboardPaste,
   Upload,
   Eraser,
+  Type,
+  Bold,
+  Italic,
 } from 'lucide-react';
 import { parseAggregationLines } from '../../utils/descriptionAggregation';
 import { WORD_COLOR_PALETTE, renderColoredText, applyWordColorToText } from '../../utils/coloredText';
+import {
+  STICKY_FONT_FAMILIES,
+  STICKY_FONT_SIZES,
+  StickyFontFamilyId,
+  StickyFontSizeId,
+  getStickyFontFamily,
+  getStickyFontSize,
+  resolveStickyFont,
+} from '../../utils/stickyNoteFonts';
 import { workspaceService } from '../../services/workspaceService';
 import { scriptEvaluationService } from '../../services/scriptEvaluationService';
 import { getNodeBackgroundStyle, getDarkerShade } from '../../utils/colorUtils';
@@ -92,7 +104,15 @@ interface NodeRendererProps {
   onOpenDoc?: (node: DiagramNode) => void;
   onUpdateLabel?: (nodeId: string, newLabel: string) => void;
   onUpdateDescription?: (nodeId: string, newDescription: string) => void;
-  onUpdateNodeContent?: (nodeId: string, updates: { label?: string; description?: string }) => void;
+  onUpdateNodeContent?: (
+    nodeId: string,
+    updates: {
+      label?: string;
+      description?: string;
+      style?: Partial<DiagramNode['style']>;
+      data?: Record<string, any>;
+    }
+  ) => void;
   onAttachImageFile?: (file: File, targetNodeId: string) => void;
   onNodeContextMenu?: (nodeId: string, e: React.MouseEvent) => void;
   onOpenChildDiagramModal?: (node: DiagramNode) => void;
@@ -296,6 +316,53 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
     },
     [editedStickyBody]
   );
+
+  const [showStickyFontMenu, setShowStickyFontMenu] = React.useState(false);
+  const stickyFontMenuRef = React.useRef<HTMLDivElement | null>(null);
+
+  const handleUpdateStickyFontStyle = React.useCallback(
+    (updates: {
+      fontPreset?: StickyFontFamilyId;
+      fontSizePreset?: StickyFontSizeId;
+      isBold?: boolean;
+      isItalic?: boolean;
+    }) => {
+      if (isReadOnly || node.type !== 'sticky-note' || !onUpdateNodeContent) return;
+      const targetFamily = updates.fontPreset !== undefined ? getStickyFontFamily(updates.fontPreset) : undefined;
+      const targetSize = updates.fontSizePreset !== undefined ? getStickyFontSize(updates.fontSizePreset) : undefined;
+
+      const nextStyle = {
+        ...(targetFamily ? { fontFamily: targetFamily.cssFamily } : {}),
+        ...(targetSize ? { fontSize: targetSize.baseSizePx } : {}),
+        ...(updates.isBold !== undefined ? { fontWeight: updates.isBold ? 'bold' : 'normal' } : {}),
+        ...(updates.isItalic !== undefined ? { fontStyle: updates.isItalic ? 'italic' : 'normal' } : {}),
+      };
+
+      const nextData = {
+        ...(updates.fontPreset !== undefined ? { fontPreset: updates.fontPreset } : {}),
+        ...(updates.fontSizePreset !== undefined ? { fontSizePreset: updates.fontSizePreset } : {}),
+        ...(updates.isBold !== undefined ? { isBold: updates.isBold } : {}),
+        ...(updates.isItalic !== undefined ? { isItalic: updates.isItalic } : {}),
+      };
+
+      onUpdateNodeContent(node.id, {
+        style: nextStyle,
+        data: nextData,
+      });
+    },
+    [isReadOnly, node.type, node.id, onUpdateNodeContent]
+  );
+
+  React.useEffect(() => {
+    if (!showStickyFontMenu) return;
+    const handleOutsideStickyFontMenu = (ev: MouseEvent) => {
+      if (stickyFontMenuRef.current && !stickyFontMenuRef.current.contains(ev.target as Node)) {
+        setShowStickyFontMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutsideStickyFontMenu);
+    return () => window.removeEventListener('mousedown', handleOutsideStickyFontMenu);
+  }, [showStickyFontMenu]);
 
   React.useEffect(() => {
     if (!isEditingStickyNote) return;
@@ -1270,17 +1337,19 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
           ? node.stickyNotes.map(n => n.text).filter(Boolean).join('\n')
           : '';
         const combinedDocsNotes = [docsText, dataNotes, attachedNotes].filter(Boolean).join('\n\n');
+        const fontConfig = resolveStickyFont(node.style, node.data);
 
         return (
           <div
             ref={stickyNoteContainerRef}
-            className="relative flex flex-col justify-between h-full p-2.5 font-sans text-xs shadow-md select-none group/sticky overflow-hidden"
+            className="relative flex flex-col justify-between h-full p-2.5 text-xs shadow-md select-none group/sticky overflow-hidden"
             style={{
               backgroundColor: fill,
               color: textColor,
               border: `1px solid ${stroke}`,
               borderRadius: '2px',
               clipPath: 'polygon(0 0, calc(100% - 16px) 0, 100% 16px, 100% 100%, 0 100%)',
+              fontFamily: fontConfig.cssFamily,
             }}
           >
             {/* Excel-style folded dog-ear flap in top-right corner */}
@@ -1304,6 +1373,101 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                 <span className="truncate">{node.data?.author || 'Note'}</span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
+                {!isReadOnly && !isEditingStickyNote && (
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setShowStickyFontMenu(v => !v);
+                      }}
+                      className={`p-0.5 rounded transition-opacity cursor-pointer ${
+                        isSelected ? 'opacity-90' : 'opacity-0 group-hover/sticky:opacity-90'
+                      } hover:bg-black/10 flex items-center gap-0.5`}
+                      title={`Font: ${fontConfig.fontFamilyName} (${fontConfig.sizeId.toUpperCase()}). Click to change font style.`}
+                    >
+                      <Type className="w-2.5 h-2.5" />
+                      <span className="text-[8.5px] font-semibold opacity-80" style={{ fontFamily: fontConfig.cssFamily }}>
+                        {fontConfig.fontFamilyName === 'Handwriting' ? 'Hand' : fontConfig.fontFamilyName}
+                      </span>
+                    </button>
+                    {showStickyFontMenu && (
+                      <div
+                        ref={stickyFontMenuRef}
+                        className="absolute right-0 top-full mt-1 z-50 p-2 bg-slate-900/98 border border-slate-700 rounded-lg shadow-2xl text-slate-100 flex flex-col gap-1.5 min-w-[170px] backdrop-blur-md cursor-default select-none animate-in fade-in zoom-in-95 duration-100"
+                        onClick={e => e.stopPropagation()}
+                        onMouseDown={e => e.stopPropagation()}
+                      >
+                        <div className="text-[9px] uppercase font-mono font-bold text-amber-400 pb-1 border-b border-slate-800 flex items-center justify-between">
+                          <span>Font Style</span>
+                          <span className="text-slate-400 font-normal">{fontConfig.sizeId.toUpperCase()}</span>
+                        </div>
+                        <div className="flex flex-col gap-0.5">
+                          {STICKY_FONT_FAMILIES.map(fam => (
+                            <button
+                              key={fam.id}
+                              type="button"
+                              onClick={() => {
+                                handleUpdateStickyFontStyle({ fontPreset: fam.id });
+                                setShowStickyFontMenu(false);
+                              }}
+                              className={`px-2 py-1 rounded text-left text-xs flex items-center justify-between transition-colors cursor-pointer ${
+                                fontConfig.familyId === fam.id
+                                  ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30'
+                                  : 'hover:bg-slate-800 text-slate-200'
+                              }`}
+                            >
+                              <span style={{ fontFamily: fam.cssFamily }}>{fam.name}</span>
+                              {fontConfig.familyId === fam.id && <Check className="w-3 h-3 text-amber-400" />}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="pt-1 border-t border-slate-800 flex items-center justify-between gap-1 text-[9px] font-mono">
+                          <span className="text-slate-400">Size:</span>
+                          <div className="flex items-center gap-0.5">
+                            {STICKY_FONT_SIZES.map(s => (
+                              <button
+                                key={s.id}
+                                type="button"
+                                onClick={() => handleUpdateStickyFontStyle({ fontSizePreset: s.id })}
+                                className={`px-1.5 py-0.5 rounded font-bold cursor-pointer transition-colors ${
+                                  fontConfig.sizeId === s.id
+                                    ? 'bg-amber-500 text-slate-950'
+                                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                                }`}
+                                title={s.title}
+                              >
+                                {s.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-0.5 ml-1">
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateStickyFontStyle({ isBold: !fontConfig.isBold })}
+                              className={`px-1.5 py-0.5 rounded font-bold cursor-pointer transition-colors ${
+                                fontConfig.isBold ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                              }`}
+                              title="Toggle Bold"
+                            >
+                              B
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateStickyFontStyle({ isItalic: !fontConfig.isItalic })}
+                              className={`px-1.5 py-0.5 rounded italic cursor-pointer transition-colors ${
+                                fontConfig.isItalic ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                              }`}
+                              title="Toggle Italic"
+                            >
+                              I
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {!isReadOnly && !isEditingStickyNote && (
                   <button
                     type="button"
@@ -1347,18 +1511,106 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                     }
                   }}
                   placeholder="Note title..."
-                  className="w-full bg-black/5 rounded px-1.5 py-0.5 font-bold text-[11px] leading-snug focus:outline-none focus:ring-1 focus:ring-black/25 border-b"
-                  style={{ color: textColor, borderColor: `${stroke}60` }}
+                  className="w-full bg-black/5 rounded px-1.5 py-0.5 font-bold leading-snug focus:outline-none focus:ring-1 focus:ring-black/25 border-b"
+                  style={{
+                    color: textColor,
+                    borderColor: `${stroke}60`,
+                    fontFamily: fontConfig.cssFamily,
+                    fontSize: `${fontConfig.titleFontSizePx}px`,
+                    fontWeight: fontConfig.isBold ? 'bold' : '600',
+                    fontStyle: fontConfig.isItalic ? 'italic' : 'normal',
+                  }}
                 />
                 <div className="flex items-center flex-wrap gap-1 px-0.5 py-0.5 shrink-0">
-                  {node.width >= 185 && (
-                    <span className="text-[8.5px] font-semibold uppercase tracking-wide opacity-70 mr-0.5">
-                      Word:
-                    </span>
-                  )}
-                  {WORD_COLOR_PALETTE.map(swatch => (
+                  {/* Font Family Selector in Inline Toolbar */}
+                  <select
+                    value={fontConfig.familyId}
+                    onChange={e => handleUpdateStickyFontStyle({ fontPreset: e.target.value as StickyFontFamilyId })}
+                    onMouseDown={e => e.stopPropagation()}
+                    className="bg-black/10 hover:bg-black/15 text-[9px] font-medium rounded px-1 py-0.5 cursor-pointer focus:outline-none border border-black/15 max-w-[85px] truncate"
+                    style={{ fontFamily: fontConfig.cssFamily }}
+                    title="Change sticky note font style"
+                  >
+                    {STICKY_FONT_FAMILIES.map(f => (
+                      <option key={f.id} value={f.id} style={{ fontFamily: f.cssFamily }}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* Font Size Presets */}
+                  <div className="flex items-center gap-0.5 bg-black/10 rounded p-0.5 border border-black/15">
+                    {STICKY_FONT_SIZES.map(s => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onMouseDown={e => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                        onClick={() => handleUpdateStickyFontStyle({ fontSizePreset: s.id })}
+                        className={`w-3.5 h-3.5 rounded text-[7.5px] font-mono font-bold flex items-center justify-center cursor-pointer transition-colors ${
+                          fontConfig.sizeId === s.id ? 'bg-black/40 text-white' : 'opacity-65 hover:opacity-100'
+                        }`}
+                        title={`Size: ${s.title}`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Bold & Italic */}
+                  <div className="flex items-center gap-0.5">
                     <button
-                      key={swatch.key}
+                      type="button"
+                      onMouseDown={e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onClick={() => handleUpdateStickyFontStyle({ isBold: !fontConfig.isBold })}
+                      className={`w-3.5 h-3.5 rounded text-[8px] font-bold flex items-center justify-center cursor-pointer transition-colors border ${
+                        fontConfig.isBold ? 'bg-black/40 text-white border-black/50' : 'bg-black/10 border-black/15 opacity-65 hover:opacity-100'
+                      }`}
+                      title="Bold"
+                    >
+                      B
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onClick={() => handleUpdateStickyFontStyle({ isItalic: !fontConfig.isItalic })}
+                      className={`w-3.5 h-3.5 rounded text-[8px] italic flex items-center justify-center cursor-pointer transition-colors border ${
+                        fontConfig.isItalic ? 'bg-black/40 text-white border-black/50' : 'bg-black/10 border-black/15 opacity-65 hover:opacity-100'
+                      }`}
+                      title="Italic"
+                    >
+                      I
+                    </button>
+                  </div>
+
+                  {/* Word color swatches */}
+                  <div className="flex items-center gap-0.5 ml-auto">
+                    {WORD_COLOR_PALETTE.map(swatch => (
+                      <button
+                        key={swatch.key}
+                        type="button"
+                        onMouseDown={e => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                        onClick={e => {
+                          e.stopPropagation();
+                          handleApplyStickyWordColor(swatch.key);
+                        }}
+                        className="w-3.5 h-3.5 rounded-full border border-black/30 hover:scale-115 transition-transform cursor-pointer shadow-2xs shrink-0"
+                        style={{ backgroundColor: swatch.swatchHex }}
+                        title={`Color selected word ${swatch.label} (or place cursor on a word)`}
+                      />
+                    ))}
+                    <button
                       type="button"
                       onMouseDown={e => {
                         e.preventDefault();
@@ -1366,28 +1618,14 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                       }}
                       onClick={e => {
                         e.stopPropagation();
-                        handleApplyStickyWordColor(swatch.key);
+                        handleApplyStickyWordColor(null);
                       }}
-                      className="w-3.5 h-3.5 rounded-full border border-black/30 hover:scale-115 transition-transform cursor-pointer shadow-2xs shrink-0"
-                      style={{ backgroundColor: swatch.swatchHex }}
-                      title={`Color selected word ${swatch.label} (or place cursor on a word)`}
-                    />
-                  ))}
-                  <button
-                    type="button"
-                    onMouseDown={e => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}
-                    onClick={e => {
-                      e.stopPropagation();
-                      handleApplyStickyWordColor(null);
-                    }}
-                    className="px-1 py-0.5 rounded bg-black/10 hover:bg-black/20 text-[8.5px] font-medium flex items-center gap-0.5 cursor-pointer transition-colors shrink-0"
-                    title="Clear color from selected word"
-                  >
-                    <Eraser className="w-2.5 h-2.5" />
-                  </button>
+                      className="px-1 py-0.5 rounded bg-black/10 hover:bg-black/20 text-[8.5px] font-medium flex items-center gap-0.5 cursor-pointer transition-colors shrink-0"
+                      title="Clear color from selected word"
+                    >
+                      <Eraser className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   ref={stickyBodyTextareaRef}
@@ -1404,8 +1642,15 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                     }
                   }}
                   placeholder="Write sticky note text..."
-                  className="flex-1 w-full min-h-[48px] bg-black/5 rounded p-1.5 text-[10.5px] leading-relaxed resize-none focus:outline-none focus:ring-1 focus:ring-black/25"
-                  style={{ color: textColor }}
+                  className="flex-1 w-full min-h-[48px] bg-black/5 rounded p-1.5 resize-none focus:outline-none focus:ring-1 focus:ring-black/25"
+                  style={{
+                    color: textColor,
+                    fontFamily: fontConfig.cssFamily,
+                    fontSize: `${fontConfig.bodyFontSizePx}px`,
+                    lineHeight: fontConfig.lineHeight,
+                    fontWeight: fontConfig.isBold ? 'bold' : 'normal',
+                    fontStyle: fontConfig.isItalic ? 'italic' : 'normal',
+                  }}
                 />
                 <div className="flex items-center justify-between gap-1 pt-0.5 shrink-0">
                   {node.width >= 180 ? (
@@ -1440,17 +1685,34 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
               </div>
             ) : (
               /* Note Content: Title + Docs & Notes */
-              <div className="flex-1 py-1 font-normal leading-relaxed overflow-y-auto space-y-1">
+              <div
+                className="flex-1 py-1 leading-relaxed overflow-y-auto space-y-1"
+                style={{ fontFamily: fontConfig.cssFamily }}
+              >
                 {node.label && (
                   <div
-                    className="font-bold text-[11px] leading-snug pb-0.5 border-b"
-                    style={{ borderColor: `${stroke}35` }}
+                    className="pb-0.5 border-b"
+                    style={{
+                      borderColor: `${stroke}35`,
+                      fontSize: `${fontConfig.titleFontSizePx}px`,
+                      fontWeight: fontConfig.isBold ? 'bold' : '600',
+                      fontStyle: fontConfig.isItalic ? 'italic' : 'normal',
+                      lineHeight: '1.25',
+                    }}
                   >
                     {node.label}
                   </div>
                 )}
                 {combinedDocsNotes ? (
-                  <div className="text-[10px] sm:text-[10.5px] leading-relaxed whitespace-pre-wrap opacity-95 font-normal">
+                  <div
+                    className="whitespace-pre-wrap opacity-95"
+                    style={{
+                      fontSize: `${fontConfig.bodyFontSizePx}px`,
+                      lineHeight: fontConfig.lineHeight,
+                      fontWeight: fontConfig.isBold ? 'bold' : 'normal',
+                      fontStyle: fontConfig.isItalic ? 'italic' : 'normal',
+                    }}
+                  >
                     {renderColoredText(combinedDocsNotes, 'sticky')}
                   </div>
                 ) : !node.label ? (

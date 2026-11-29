@@ -1402,7 +1402,7 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
     categoryLabel: 'Sticky Notes & Annotations',
     name: 'Sticky Note',
     iconName: 'StickyNote',
-    description: 'Excel-style dog-eared annotation note with customizable color',
+    description: 'Excel-style dog-eared annotation note with customizable colors and font styles',
     defaultNode: {
       type: 'sticky-note',
       label: 'Architecture Note',
@@ -1414,8 +1414,9 @@ export const SHAPE_TEMPLATES: ShapeTemplate[] = [
         strokeWidth: 1,
         textColor: '#713f12',
         rounded: 0,
+        fontFamily: "'Caveat', 'Kalam', 'Patrick Hand', 'Segoe Print', 'Bradley Hand', cursive",
       },
-      data: { color: 'yellow', author: 'Team Member' },
+      data: { color: 'yellow', author: 'Team Member', fontPreset: 'handwriting', fontSizePreset: 'md' },
       documentation: {
         description: 'Docs & notes: add architectural commentary, specs, assumptions, or review notes here.',
         tags: ['Notes'],

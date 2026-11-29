@@ -116,6 +116,9 @@ export interface DiagramNode {
     strokeDasharray?: string;
     textColor?: string;
     fontSize?: number;
+    fontFamily?: string;
+    fontStyle?: string;
+    fontWeight?: string | number;
     rounded?: number;
     opacity?: number;
     gradient?: boolean; // When true, background fill gradually darkens towards bottom

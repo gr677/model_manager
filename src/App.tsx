@@ -2210,7 +2210,7 @@ export default function App() {
             const latestPage = latestDoc.pages.find(p => p.id === activePageId) || latestDoc.pages[0];
             const targetNode = latestPage?.nodes.find(n => n.id === nodeId);
             if (targetNode) {
-              const nextData = { ...(targetNode.data || {}) };
+              const nextData = { ...(targetNode.data || {}), ...(updates.data || {}) };
               if (updates.description !== undefined) {
                 if (nextData.description !== undefined) nextData.description = updates.description;
                 if (nextData.notes !== undefined) nextData.notes = updates.description;
@@ -2223,6 +2223,10 @@ export default function App() {
               const updatedNode: DiagramNode = {
                 ...targetNode,
                 ...(updates.label !== undefined ? { label: updates.label } : {}),
+                style: {
+                  ...targetNode.style,
+                  ...(updates.style || {}),
+                },
                 data: nextData,
                 documentation: {
                   ...currentDocs,
