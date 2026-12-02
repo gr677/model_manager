@@ -18,6 +18,7 @@ import {
   StudioSettings,
   ChildDiagramRef,
   getNodeChildDiagrams,
+  WorkspaceSnapshot,
 } from './types/diagram';
 import { initialDiagramDocument } from './data/seedDiagrams';
 import { SHAPE_TEMPLATES } from './data/shapeDefinitions';
@@ -28,6 +29,7 @@ import { ShapePaletteSidebar } from './components/sidebar/ShapePaletteSidebar';
 import { DiagramCanvas } from './components/canvas/DiagramCanvas';
 import { NodeInspector } from './components/inspector/NodeInspector';
 import { VersionHistoryModal } from './components/modals/VersionHistoryModal';
+import { SnapshotComparisonModal } from './components/modals/SnapshotComparisonModal';
 import { RestApiModal } from './components/modals/RestApiModal';
 import { OfflineSyncModal } from './components/modals/OfflineSyncModal';
 import { NewPageModal } from './components/modals/NewPageModal';
@@ -110,6 +112,9 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState<string>('generic');
   const [lastPageByType, setLastPageByType] = useState<Record<string, string>>({});
   const [isVersionsModalOpen, setIsVersionsModalOpen] = useState(false);
+  const [isSnapshotCompareOpen, setIsSnapshotCompareOpen] = useState(false);
+  const [workspaceSnapshots, setWorkspaceSnapshots] = useState<WorkspaceSnapshot[]>([]);
+  const [isLoadingSnapshots, setIsLoadingSnapshots] = useState(false);
   const [isRestApiModalOpen, setIsRestApiModalOpen] = useState(false);
   const [isOfflineModalOpen, setIsOfflineModalOpen] = useState(false);
   const [isNewPageModalOpen, setIsNewPageModalOpen] = useState(false);
@@ -1419,47 +1424,114 @@ export default function App() {
     [document, lastPageByType, persistDocument, requestNavigation]
   );
 
-  // Version snapshot commits
-  const handleCreateVersion = useCallback(
-    async (name: string, description: string, summary: string) => {
-      const nextVerNumber =
-        (document.versions.length
-          ? Math.max(...document.versions.map(v => v.versionNumber))
-          : 0) + 1;
+  const refreshWorkspaceSnapshots = useCallback(async (wsId?: string) => {
+    const targetWsId = wsId || activeWorkspaceIdRef.current || workspaceService.getActiveWorkspace().id;
+    setIsLoadingSnapshots(true);
+    try {
+      const list = await workspaceService.listWorkspaceSnapshots(targetWsId);
+      setWorkspaceSnapshots(list);
+    } finally {
+      setIsLoadingSnapshots(false);
+    }
+  }, []);
 
-      const newVer = {
-        id: `ver-${Date.now()}`,
-        versionNumber: nextVerNumber,
-        name,
-        description,
-        createdAt: new Date().toISOString(),
+  useEffect(() => {
+    void refreshWorkspaceSnapshots(activeWs.id);
+  }, [activeWs.id, refreshWorkspaceSnapshots]);
+
+  useEffect(() => {
+    if (isVersionsModalOpen || isSnapshotCompareOpen) {
+      void refreshWorkspaceSnapshots(activeWs.id);
+    }
+  }, [isVersionsModalOpen, isSnapshotCompareOpen, activeWs.id, refreshWorkspaceSnapshots]);
+
+  // Full-workspace snapshot creation (Standard Backup / Materialized / Both)
+  const handleCreateWorkspaceSnapshot = useCallback(
+    async (params: {
+      name: string;
+      description: string;
+      summary: string;
+      mode: 'both' | 'materialized' | 'standard';
+    }) => {
+      const wsId = activeWorkspaceIdRef.current || activeWs.id || 'workspace1';
+      const activeFn = activeDiagramFilenameRef.current || activeWs.activeDiagramFilename || 'root.json';
+      const created = await workspaceService.createWorkspaceSnapshot({
+        workspaceId: wsId,
+        name: params.name,
+        description: params.description,
+        changesSummary: params.summary,
+        mode: params.mode,
         createdBy: userRole === 'admin' ? 'Sarah Chen (Lead Architect)' : 'Current User',
-        changesSummary: summary,
-        snapshot: {
-          pages: JSON.parse(JSON.stringify(document.pages)),
-          activePageId: document.activePageId,
-        },
-      };
+        activeDocument: documentRef.current,
+        activeDiagramFilename: activeFn,
+        activePageId,
+      });
+      await refreshWorkspaceSnapshots(wsId);
+      setActiveWs({ ...workspaceService.getActiveWorkspace() });
 
-      const updatedVersions = [newVer, ...document.versions];
-      persistDocument({ ...document, versions: updatedVersions });
-
-      if (offlineSyncService.isOnline()) {
-        try {
-          await fetch(`/api/diagrams/${document.id}/versions`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(newVer),
-          });
-        } catch (e) {
-          console.warn('Version sync failed:', e);
-        }
-      }
+      const matSnap = created.find(s => s.kind === 'materialized');
+      const countText = created.length === 2 ? 'Backup + Materialized snapshot pair' : `${created[0]?.kind || 'workspace'} snapshot`;
+      setImageNotice({
+        type: 'success',
+        message: matSnap
+          ? `Saved ${countText} (${matSnap.stats.diagramCount} files, ${matSnap.stats.evaluatedScriptCount} scripts evaluated).`
+          : `Saved ${countText} across ${created[0]?.stats?.diagramCount ?? 1} workspace file(s).`,
+      });
     },
-    [document, userRole, persistDocument]
+    [activeWs.id, activeWs.activeDiagramFilename, activePageId, userRole, refreshWorkspaceSnapshots]
   );
 
-  // Restore previous version snapshot
+  // Restore full workspace snapshot (with option for formulas vs frozen values)
+  const handleRestoreWorkspaceSnapshot = useCallback(
+    async (snapshotId: string, restoreMode: 'formulas' | 'frozen') => {
+      const wsId = activeWorkspaceIdRef.current || activeWs.id || 'workspace1';
+      try {
+        const result = await workspaceService.restoreWorkspaceSnapshot(snapshotId, {
+          workspaceId: wsId,
+          restoreMode,
+        });
+        const freshDoc: DiagramDocument = JSON.parse(JSON.stringify(result.restoredDocument));
+        activeWorkspaceIdRef.current = wsId;
+        activeDiagramFilenameRef.current = result.restoredFilename;
+        documentRef.current = freshDoc;
+        saveStatusRef.current = 'idle';
+
+        setActiveWs({ ...result.workspace, activeDiagramFilename: result.restoredFilename });
+        setDocument(freshDoc);
+        offlineSyncService.cacheDocument(freshDoc);
+        setSaveStatus('idle');
+        setNavigationHistory([]);
+        setActivePageId(result.restoredPageId);
+        if (freshDoc.pages?.[0]?.diagramType) {
+          setSelectedCategory(freshDoc.pages[0].diagramType);
+        }
+        setSelectedNodeId(null);
+        setSelectedEdgeId(null);
+        setIsVersionsModalOpen(false);
+        setImageNotice({
+          type: 'success',
+          message: `Restored ${result.restoredCount} workspace diagram file(s)${restoreMode === 'frozen' ? ' with frozen snapshot values' : ''}.`,
+        });
+      } catch (err: any) {
+        setImageNotice({
+          type: 'error',
+          message: err?.message || 'Failed to restore workspace snapshot.',
+        });
+      }
+    },
+    [activeWs.id, setSelectedNodeId]
+  );
+
+  const handleDeleteWorkspaceSnapshot = useCallback(
+    async (snapshotId: string) => {
+      const wsId = activeWorkspaceIdRef.current || activeWs.id || 'workspace1';
+      await workspaceService.deleteWorkspaceSnapshot(snapshotId, wsId);
+      await refreshWorkspaceSnapshots(wsId);
+    },
+    [activeWs.id, refreshWorkspaceSnapshots]
+  );
+
+  // Legacy single-file version restore fallback
   const handleRestoreVersion = useCallback(
     async (versionId: string) => {
       const targetVersion = document.versions.find(v => v.id === versionId);
@@ -2058,6 +2130,8 @@ export default function App() {
         onOpenGallery={() => setIsGalleryOpen(true)}
         onOpenGitHubModal={() => setIsGitHubModalOpen(true)}
         onOpenVersionsModal={() => setIsVersionsModalOpen(true)}
+        onOpenSnapshotCompareModal={() => setIsSnapshotCompareOpen(true)}
+        workspaceSnapshotCount={workspaceSnapshots.length}
         onOpenRestApiModal={() => setIsRestApiModalOpen(true)}
         onOpenOfflineModal={() => setIsOfflineModalOpen(true)}
         onOpenImportSqlModal={() => setIsImportSqlModalOpen(true)}
@@ -2411,10 +2485,30 @@ export default function App() {
       <VersionHistoryModal
         isOpen={isVersionsModalOpen}
         onClose={() => setIsVersionsModalOpen(false)}
-        versions={document.versions}
+        snapshots={workspaceSnapshots}
+        legacyVersions={document.versions}
+        workspaceName={activeWs.name}
+        diagramCount={Object.keys(activeWs.diagrams || {}).length}
         userRole={userRole}
-        onCreateVersion={handleCreateVersion}
-        onRestoreVersion={handleRestoreVersion}
+        theme={settings.theme}
+        isLoadingSnapshots={isLoadingSnapshots}
+        onCreateSnapshot={handleCreateWorkspaceSnapshot}
+        onRestoreSnapshot={handleRestoreWorkspaceSnapshot}
+        onDeleteSnapshot={handleDeleteWorkspaceSnapshot}
+        onRestoreLegacyVersion={handleRestoreVersion}
+        onOpenCompareModal={() => setIsSnapshotCompareOpen(true)}
+      />
+
+      <SnapshotComparisonModal
+        isOpen={isSnapshotCompareOpen}
+        onClose={() => setIsSnapshotCompareOpen(false)}
+        snapshots={workspaceSnapshots}
+        workspaceId={activeWs.id || 'workspace1'}
+        workspaceName={activeWs.name}
+        activeDocument={document}
+        activeDiagramFilename={activeWs.activeDiagramFilename || 'root.json'}
+        theme={settings.theme}
+        onOpenSnapshotsModal={() => setIsVersionsModalOpen(true)}
       />
 
       <RestApiModal

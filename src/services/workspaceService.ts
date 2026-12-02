@@ -3,10 +3,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { DiagramDocument, DiagramPage, DiagramType, NodeImageAttachment } from '../types/diagram';
+import {
+  DiagramDocument,
+  DiagramPage,
+  DiagramType,
+  NodeImageAttachment,
+  WorkspaceSnapshot,
+  WorkspaceSnapshotDiagramFile,
+} from '../types/diagram';
 import { initialDiagramDocument } from '../data/seedDiagrams';
 import { convertLegacyJsonToDocument } from '../utils/legacyJsonImporter';
 import { createFishboneExamplePage } from '../utils/fishboneBuilder';
+import {
+  materializeWorkspaceSnapshotData,
+  applyFrozenValuesToDiagrams,
+} from '../utils/descriptionAggregation';
 
 export interface WorkspaceDiagram {
   filename: string; // e.g. "root.json", "child_payment.json"
@@ -1218,6 +1229,370 @@ class WorkspaceService {
       console.warn('[WorkspaceService] Failed to delete image:', err);
       return false;
     }
+  }
+
+  // ==========================================
+  // FULL WORKSPACE SNAPSHOTS (STANDARD & MATERIALIZED)
+  // ==========================================
+  private getLocalSnapshotsKey(): string {
+    return 'omnimind_workspace_snapshots_v1';
+  }
+
+  private readLocalSnapshotsMap(): Record<string, WorkspaceSnapshot[]> {
+    try {
+      const raw = localStorage.getItem(this.getLocalSnapshotsKey());
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  }
+
+  private writeLocalSnapshotsForWorkspace(wsId: string, snapshots: WorkspaceSnapshot[]): void {
+    try {
+      const all = this.readLocalSnapshotsMap();
+      all[wsId] = snapshots;
+      localStorage.setItem(this.getLocalSnapshotsKey(), JSON.stringify(all));
+    } catch {
+      // If quota exceeded with full diagrams, store metadata + materializedAggregations only
+      try {
+        const all = this.readLocalSnapshotsMap();
+        all[wsId] = snapshots.map(({ diagrams: _d, scripts: _s, ...meta }) => meta);
+        localStorage.setItem(this.getLocalSnapshotsKey(), JSON.stringify(all));
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public async listWorkspaceSnapshots(workspaceId?: string): Promise<WorkspaceSnapshot[]> {
+    const wsId = workspaceId || this.store.activeWorkspaceId || 'workspace1';
+    const localList = this.readLocalSnapshotsMap()[wsId] || [];
+
+    try {
+      const resp = await fetch(`/api/workspaces/${encodeURIComponent(wsId)}/snapshots`);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (Array.isArray(data.snapshots)) {
+          // Preserve any locally-held diagrams payload for offline fallback if IDs match
+          const localById = new Map(localList.map(s => [s.id, s]));
+          const merged: WorkspaceSnapshot[] = data.snapshots.map((srv: WorkspaceSnapshot) => {
+            const loc = localById.get(srv.id);
+            return loc?.diagrams ? { ...srv, diagrams: loc.diagrams, scripts: loc.scripts } : srv;
+          });
+          this.writeLocalSnapshotsForWorkspace(wsId, merged);
+          return data.snapshots;
+        }
+      }
+    } catch (err) {
+      console.warn('[WorkspaceService] Failed to list server snapshots, using local fallback:', err);
+    }
+
+    return [...localList].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  public async getWorkspaceSnapshot(
+    snapshotId: string,
+    workspaceId?: string
+  ): Promise<WorkspaceSnapshot | null> {
+    const wsId = workspaceId || this.store.activeWorkspaceId || 'workspace1';
+    try {
+      const resp = await fetch(
+        `/api/workspaces/${encodeURIComponent(wsId)}/snapshots/${encodeURIComponent(snapshotId)}`
+      );
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data?.snapshot) return data.snapshot as WorkspaceSnapshot;
+      }
+    } catch (err) {
+      console.warn('[WorkspaceService] Failed to fetch full snapshot from server:', err);
+    }
+    const local = (this.readLocalSnapshotsMap()[wsId] || []).find(s => s.id === snapshotId);
+    return local || null;
+  }
+
+  public async createWorkspaceSnapshot(params: {
+    workspaceId?: string;
+    name: string;
+    description?: string;
+    changesSummary?: string;
+    mode: 'both' | 'materialized' | 'standard';
+    createdBy: string;
+    activeDocument: DiagramDocument;
+    activeDiagramFilename: string;
+    activePageId: string;
+  }): Promise<WorkspaceSnapshot[]> {
+    const wsId = params.workspaceId || this.store.activeWorkspaceId || 'workspace1';
+    const ws = this.store.workspaces[wsId] || this.getActiveWorkspace();
+    const activeFn = params.activeDiagramFilename || ws.activeDiagramFilename || 'root.json';
+
+    // 1. Flush active document into workspace store & cache
+    const clonedActiveDoc: DiagramDocument = JSON.parse(JSON.stringify(params.activeDocument));
+    this.updateLocalDiagramCache(activeFn, clonedActiveDoc, wsId);
+
+    // 2. Ensure all sibling/child .json files in this workspace are loaded in memory
+    await this.fetchServerWorkspaces();
+    await this.preloadAllDiagramsInWorkspace(wsId, {
+      forceRefresh: true,
+      skipFilename: activeFn,
+    });
+
+    // Re-apply activeDoc after server refresh so unsaved in-memory edits are included in snapshot
+    this.updateLocalDiagramCache(activeFn, clonedActiveDoc, wsId);
+
+    const refreshedWs = this.store.workspaces[wsId] || ws;
+    const diagramsMap: Record<string, WorkspaceSnapshotDiagramFile> = {};
+    let pageCount = 0;
+    let nodeCount = 0;
+    let edgeCount = 0;
+
+    for (const [key, entry] of Object.entries(refreshedWs.diagrams || {})) {
+      if (!entry?.document || !Array.isArray(entry.document.pages)) continue;
+      const clonedDoc: DiagramDocument = JSON.parse(JSON.stringify(entry.document));
+      const fn = entry.filename || key;
+      diagramsMap[fn] = {
+        filename: fn,
+        name: entry.name || clonedDoc.name || fn.replace(/\.json$/i, ''),
+        lastModified: entry.lastModified || new Date().toISOString(),
+        document: clonedDoc,
+      };
+      pageCount += clonedDoc.pages.length;
+      for (const p of clonedDoc.pages) {
+        nodeCount += Array.isArray(p.nodes) ? p.nodes.length : 0;
+        edgeCount += Array.isArray(p.edges) ? p.edges.length : 0;
+      }
+    }
+
+    const existingSnapshots = await this.listWorkspaceSnapshots(wsId);
+    let nextNum =
+      (existingSnapshots.length
+        ? Math.max(...existingSnapshots.map(s => s.snapshotNumber || 0))
+        : 0) + 1;
+
+    const nowIso = new Date().toISOString();
+    const ts = Date.now();
+    const includeStandard = params.mode === 'both' || params.mode === 'standard';
+    const includeMaterialized = params.mode === 'both' || params.mode === 'materialized';
+
+    const standardId = includeStandard ? `snap_std_${ts}_${Math.random().toString(36).slice(2, 5)}` : undefined;
+    const materializedId = includeMaterialized ? `snap_mat_${ts}_${Math.random().toString(36).slice(2, 5)}` : undefined;
+
+    let materializedPayload: Awaited<ReturnType<typeof materializeWorkspaceSnapshotData>> | null = null;
+    if (includeMaterialized) {
+      materializedPayload = await materializeWorkspaceSnapshotData(wsId, diagramsMap);
+    }
+
+    const snapshotsToCreate: WorkspaceSnapshot[] = [];
+
+    if (includeStandard && standardId) {
+      snapshotsToCreate.push({
+        id: standardId,
+        workspaceId: wsId,
+        snapshotNumber: nextNum++,
+        name: params.mode === 'both' ? `${params.name.trim()} (Backup)` : params.name.trim(),
+        description: params.description?.trim() || 'Full workspace raw backup',
+        changesSummary: params.changesSummary?.trim() || 'Full workspace backup across all diagrams and scripts',
+        createdAt: nowIso,
+        createdBy: params.createdBy,
+        kind: 'standard',
+        pairedSnapshotId: materializedId,
+        activeDiagramFilename: activeFn,
+        activePageId: params.activePageId,
+        diagrams: diagramsMap,
+        stats: {
+          diagramCount: Object.keys(diagramsMap).length,
+          pageCount,
+          nodeCount,
+          edgeCount,
+          scriptCount: 0,
+          materializedEntryCount: 0,
+          evaluatedScriptCount: 0,
+          failedScriptCount: 0,
+        },
+      });
+    }
+
+    if (includeMaterialized && materializedId && materializedPayload) {
+      snapshotsToCreate.push({
+        id: materializedId,
+        workspaceId: wsId,
+        snapshotNumber: nextNum++,
+        name: params.mode === 'both' ? `${params.name.trim()} (Materialized)` : params.name.trim(),
+        description:
+          params.description?.trim() ||
+          'Full workspace backup with evaluated aggregation & Python script values',
+        changesSummary:
+          params.changesSummary?.trim() ||
+          `Materialized ${materializedPayload.entries.length} entries (${materializedPayload.evaluatedScriptCount} scripts evaluated)`,
+        createdAt: new Date(Date.now() + (includeStandard ? 1 : 0)).toISOString(),
+        createdBy: params.createdBy,
+        kind: 'materialized',
+        pairedSnapshotId: standardId,
+        activeDiagramFilename: activeFn,
+        activePageId: params.activePageId,
+        diagrams: diagramsMap,
+        stats: {
+          diagramCount: Object.keys(diagramsMap).length,
+          pageCount,
+          nodeCount,
+          edgeCount,
+          scriptCount: 0,
+          materializedEntryCount: materializedPayload.entries.length,
+          evaluatedScriptCount: materializedPayload.evaluatedScriptCount,
+          failedScriptCount: materializedPayload.failedScriptCount,
+          numericTotalGbp: materializedPayload.numericTotalGbp,
+        },
+        materializedAggregations: {
+          evaluatedAt: materializedPayload.evaluatedAt,
+          entries: materializedPayload.entries,
+          fieldSummaries: materializedPayload.fieldSummaries,
+        },
+      });
+    }
+
+    const savedResults: WorkspaceSnapshot[] = [];
+    for (const snap of snapshotsToCreate) {
+      try {
+        const resp = await fetch(`/api/workspaces/${encodeURIComponent(wsId)}/snapshots`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(snap),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.snapshot) {
+            savedResults.push(data.snapshot);
+            continue;
+          }
+        }
+      } catch (err) {
+        console.warn('[WorkspaceService] Failed to save snapshot to server, keeping local copy:', err);
+      }
+      savedResults.push(snap);
+    }
+
+    const updatedLocal = [...snapshotsToCreate.reverse(), ...existingSnapshots];
+    this.writeLocalSnapshotsForWorkspace(wsId, updatedLocal);
+    return savedResults;
+  }
+
+  public async restoreWorkspaceSnapshot(
+    snapshotId: string,
+    options?: { workspaceId?: string; restoreMode?: 'formulas' | 'frozen' }
+  ): Promise<{
+    workspace: Workspace;
+    restoredDocument: DiagramDocument;
+    restoredFilename: string;
+    restoredPageId: string;
+    restoredCount: number;
+  }> {
+    const wsId = options?.workspaceId || this.store.activeWorkspaceId || 'workspace1';
+    const restoreMode = options?.restoreMode || 'formulas';
+    const snapshot = await this.getWorkspaceSnapshot(snapshotId, wsId);
+
+    if (!snapshot || !snapshot.diagrams || Object.keys(snapshot.diagrams).length === 0) {
+      throw new Error('Snapshot data could not be loaded or contains no diagram files.');
+    }
+
+    let diagramsToRestore: Record<string, WorkspaceSnapshotDiagramFile> = JSON.parse(
+      JSON.stringify(snapshot.diagrams)
+    );
+
+    if (
+      restoreMode === 'frozen' &&
+      snapshot.kind === 'materialized' &&
+      snapshot.materializedAggregations?.entries?.length
+    ) {
+      diagramsToRestore = applyFrozenValuesToDiagrams(
+        diagramsToRestore,
+        snapshot.materializedAggregations.entries
+      );
+    }
+
+    // Persist restored files on server disk
+    try {
+      await fetch(
+        `/api/workspaces/${encodeURIComponent(wsId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            restoreMode === 'frozen' ? { diagramsOverride: diagramsToRestore } : {}
+          ),
+        }
+      );
+    } catch (err) {
+      console.warn('[WorkspaceService] Server restore endpoint failed, syncing files individually:', err);
+      await Promise.all(
+        Object.values(diagramsToRestore).map(entry =>
+          this.saveCurrentDiagramToServer(entry.document, entry.filename, wsId)
+        )
+      );
+    }
+
+    const ws = this.store.workspaces[wsId] || this.getActiveWorkspace();
+    const nextDiagrams: Record<string, WorkspaceDiagram> = {};
+    for (const [key, entry] of Object.entries(diagramsToRestore)) {
+      const fn = entry.filename || key;
+      nextDiagrams[fn] = {
+        filename: fn,
+        name: entry.name || entry.document?.name || fn.replace(/\.json$/i, ''),
+        lastModified: new Date().toISOString(),
+        document: JSON.parse(JSON.stringify(entry.document)),
+      };
+    }
+
+    const targetFilename =
+      snapshot.activeDiagramFilename && nextDiagrams[snapshot.activeDiagramFilename]
+        ? snapshot.activeDiagramFilename
+        : nextDiagrams['root.json']
+        ? 'root.json'
+        : Object.keys(nextDiagrams)[0];
+
+    ws.diagrams = nextDiagrams;
+    ws.activeDiagramFilename = targetFilename;
+    this.store.workspaces[wsId] = ws;
+    this.store.activeWorkspaceId = wsId;
+    this.saveStore();
+
+    const restoredDocument: DiagramDocument = JSON.parse(
+      JSON.stringify(nextDiagrams[targetFilename].document)
+    );
+    const restoredPageId =
+      snapshot.activePageId && restoredDocument.pages.some(p => p.id === snapshot.activePageId)
+        ? snapshot.activePageId
+        : restoredDocument.activePageId || restoredDocument.pages[0]?.id || '';
+
+    return {
+      workspace: ws,
+      restoredDocument,
+      restoredFilename: targetFilename,
+      restoredPageId,
+      restoredCount: Object.keys(nextDiagrams).length,
+    };
+  }
+
+  public async deleteWorkspaceSnapshot(snapshotId: string, workspaceId?: string): Promise<boolean> {
+    const wsId = workspaceId || this.store.activeWorkspaceId || 'workspace1';
+    try {
+      await fetch(
+        `/api/workspaces/${encodeURIComponent(wsId)}/snapshots/${encodeURIComponent(snapshotId)}`,
+        { method: 'DELETE' }
+      );
+    } catch (err) {
+      console.warn('[WorkspaceService] Failed to delete snapshot on server:', err);
+    }
+    const existing = this.readLocalSnapshotsMap()[wsId] || [];
+    this.writeLocalSnapshotsForWorkspace(
+      wsId,
+      existing.filter(s => s.id !== snapshotId)
+    );
+    return true;
   }
 }
 

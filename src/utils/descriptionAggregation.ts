@@ -3,7 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { DiagramDocument, DiagramPage, DiagramNode, getNodeChildDiagrams } from '../types/diagram';
+import {
+  DiagramDocument,
+  DiagramPage,
+  DiagramNode,
+  getNodeChildDiagrams,
+  MaterializedAggregationEntry,
+  MaterializedFieldSummary,
+  WorkspaceSnapshotDiagramFile,
+} from '../types/diagram';
 import { Workspace } from '../services/workspaceService';
 import { scriptEvaluationService } from '../services/scriptEvaluationService';
 import { stripWordColorMarkup } from './coloredText';
@@ -418,3 +426,351 @@ export function collectAggregationsFromPageAndChildren(
     totalItemsFound: allItems.length,
   };
 }
+
+function getNodeAggregationText(node: DiagramNode): string {
+  const descTexts: string[] = [];
+  const hasDocDescription = typeof node.documentation?.description === 'string';
+  if (node.documentation?.description) {
+    descTexts.push(node.documentation.description);
+  } else if (!hasDocDescription && node.data?.description) {
+    descTexts.push(node.data.description);
+  }
+  if (node.data?.notes && node.data.notes !== node.documentation?.description) {
+    descTexts.push(node.data.notes);
+  }
+  if (node.stickyNotes && Array.isArray(node.stickyNotes)) {
+    node.stickyNotes.forEach(sn => {
+      if (sn.text) descTexts.push(sn.text);
+    });
+  }
+  return descTexts.join('\n');
+}
+
+/**
+ * Scans EVERY diagram file and EVERY page in the workspace to collect all @type name: value items
+ * with stable cross-snapshot matching keys (`diagramFilename::pageId::nodeId::fieldName::occurrenceIdx`).
+ */
+export function collectAllWorkspaceAggregationItems(
+  diagramsMap: Record<string, WorkspaceSnapshotDiagramFile>,
+  workspaceId?: string
+): Array<AggregatedItem & { itemKey: string }> {
+  const results: Array<AggregatedItem & { itemKey: string }> = [];
+  const wsId = workspaceId || 'workspace1';
+
+  const entries = Object.values(diagramsMap || {}).sort((a, b) =>
+    (a.filename || '').localeCompare(b.filename || '')
+  );
+
+  for (const diagEntry of entries) {
+    const doc = diagEntry?.document;
+    if (!doc || !Array.isArray(doc.pages)) continue;
+    const diagramFilename = diagEntry.filename;
+    const diagramTitle = diagEntry.name || doc.name || diagramFilename.replace(/\.json$/i, '');
+
+    for (const page of doc.pages) {
+      const nodes = page.nodes || [];
+      for (const node of nodes) {
+        const combinedText = getNodeAggregationText(node);
+        if (!combinedText || !combinedText.includes('@')) continue;
+
+        const parsed = parseAggregationLines(
+          combinedText,
+          {
+            nodeId: node.id,
+            nodeLabel: node.label,
+            nodeType: node.type,
+            pageId: page.id,
+            pageTitle: page.title || 'Page',
+            diagramFilename,
+            diagramTitle,
+          },
+          wsId,
+          { triggerScriptEval: false }
+        );
+
+        const perFieldCounts = new Map<string, number>();
+        for (const item of parsed) {
+          const occIdx = perFieldCounts.get(item.name) ?? 0;
+          perFieldCounts.set(item.name, occIdx + 1);
+          const itemKey = `${diagramFilename}::${page.id}::${node.id}::${item.name}::${occIdx}`;
+          results.push({ ...item, itemKey });
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Force-evaluates all script expressions across the entire workspace and returns
+ * materialized entries capturing BOTH evaluated values and function name + parameters.
+ */
+export async function materializeWorkspaceSnapshotData(
+  workspaceId: string,
+  diagramsMap: Record<string, WorkspaceSnapshotDiagramFile>
+): Promise<{
+  evaluatedAt: string;
+  entries: MaterializedAggregationEntry[];
+  fieldSummaries: MaterializedFieldSummary[];
+  evaluatedScriptCount: number;
+  failedScriptCount: number;
+  numericTotalGbp: number;
+}> {
+  const wsId = workspaceId || 'workspace1';
+  const collected = collectAllWorkspaceAggregationItems(diagramsMap, wsId);
+
+  const uniqueScriptExprs = Array.from(
+    new Set(
+      collected
+        .filter(item => item.type === 'number' && scriptEvaluationService.isScriptExpression(item.value))
+        .map(item => item.value.trim())
+    )
+  );
+
+  const freshResults = await scriptEvaluationService.evaluateExpressionsFresh(wsId, uniqueScriptExprs);
+
+  let evaluatedScriptCount = 0;
+  let failedScriptCount = 0;
+  let numericTotalGbp = 0;
+
+  const entries: MaterializedAggregationEntry[] = collected.map(item => {
+    const parsedCall = scriptEvaluationService.parseScriptCall(item.value);
+
+    if (item.type === 'number') {
+      if (parsedCall.isScript) {
+        const exprRes = freshResults[item.value.trim()];
+        if (exprRes?.success && typeof exprRes.result === 'number' && !Number.isNaN(exprRes.result)) {
+          evaluatedScriptCount++;
+          numericTotalGbp += exprRes.result;
+          return {
+            itemKey: item.itemKey,
+            diagramFilename: item.diagramFilename,
+            diagramTitle: item.diagramTitle,
+            pageId: item.pageId,
+            pageTitle: item.pageTitle,
+            nodeId: item.nodeId,
+            nodeLabel: item.nodeLabel,
+            fieldName: item.name,
+            displayName: item.displayName,
+            type: 'number',
+            rawLine: item.rawLine,
+            rawValue: item.value,
+            isScriptEvaluated: true,
+            functionName: parsedCall.functionName,
+            parameters: parsedCall.parameters,
+            parametersRaw: parsedCall.parametersRaw,
+            numericValue: exprRes.result,
+            formattedValue: exprRes.formatted,
+            evaluationStatus: 'ok',
+          };
+        } else {
+          failedScriptCount++;
+          return {
+            itemKey: item.itemKey,
+            diagramFilename: item.diagramFilename,
+            diagramTitle: item.diagramTitle,
+            pageId: item.pageId,
+            pageTitle: item.pageTitle,
+            nodeId: item.nodeId,
+            nodeLabel: item.nodeLabel,
+            fieldName: item.name,
+            displayName: item.displayName,
+            type: 'number',
+            rawLine: item.rawLine,
+            rawValue: item.value,
+            isScriptEvaluated: true,
+            functionName: parsedCall.functionName,
+            parameters: parsedCall.parameters,
+            parametersRaw: parsedCall.parametersRaw,
+            numericValue: undefined,
+            formattedValue: undefined,
+            evaluationStatus: 'error',
+            evaluationError: exprRes?.error || 'Evaluation failed',
+          };
+        }
+      }
+
+      const numVal = typeof item.numericValue === 'number' && !Number.isNaN(item.numericValue) ? item.numericValue : 0;
+      numericTotalGbp += numVal;
+      return {
+        itemKey: item.itemKey,
+        diagramFilename: item.diagramFilename,
+        diagramTitle: item.diagramTitle,
+        pageId: item.pageId,
+        pageTitle: item.pageTitle,
+        nodeId: item.nodeId,
+        nodeLabel: item.nodeLabel,
+        fieldName: item.name,
+        displayName: item.displayName,
+        type: 'number',
+        rawLine: item.rawLine,
+        rawValue: item.value,
+        isScriptEvaluated: false,
+        numericValue: numVal,
+        formattedValue: `£${numVal.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        evaluationStatus: 'literal',
+      };
+    }
+
+    if (item.type === 'date') {
+      return {
+        itemKey: item.itemKey,
+        diagramFilename: item.diagramFilename,
+        diagramTitle: item.diagramTitle,
+        pageId: item.pageId,
+        pageTitle: item.pageTitle,
+        nodeId: item.nodeId,
+        nodeLabel: item.nodeLabel,
+        fieldName: item.name,
+        displayName: item.displayName,
+        type: 'date',
+        rawLine: item.rawLine,
+        rawValue: item.value,
+        isScriptEvaluated: false,
+        dateValueIso: item.dateValue ? item.dateValue.toISOString() : undefined,
+        formattedValue: item.formattedDate || item.value,
+        evaluationStatus: 'literal',
+      };
+    }
+
+    return {
+      itemKey: item.itemKey,
+      diagramFilename: item.diagramFilename,
+      diagramTitle: item.diagramTitle,
+      pageId: item.pageId,
+      pageTitle: item.pageTitle,
+      nodeId: item.nodeId,
+      nodeLabel: item.nodeLabel,
+      fieldName: item.name,
+      displayName: item.displayName,
+      type: 'text',
+      rawLine: item.rawLine,
+      rawValue: item.value,
+      isScriptEvaluated: false,
+      textValue: item.value,
+      formattedValue: item.value,
+      evaluationStatus: 'literal',
+    };
+  });
+
+  // Compute field summaries
+  const summaryMap = new Map<string, MaterializedFieldSummary & { nums: number[] }>();
+  for (const entry of entries) {
+    let summary = summaryMap.get(entry.fieldName);
+    if (!summary) {
+      summary = {
+        fieldName: entry.fieldName,
+        displayName: entry.displayName,
+        type: entry.type,
+        count: 0,
+        nums: [],
+      };
+      summaryMap.set(entry.fieldName, summary);
+    }
+    summary.count++;
+    if (entry.type === 'number' && typeof entry.numericValue === 'number') {
+      summary.nums.push(entry.numericValue);
+    }
+  }
+
+  const fieldSummaries: MaterializedFieldSummary[] = Array.from(summaryMap.values()).map(s => {
+    if (s.type === 'number' && s.nums.length > 0) {
+      const total = s.nums.reduce((a, b) => a + b, 0);
+      return {
+        fieldName: s.fieldName,
+        displayName: s.displayName,
+        type: s.type,
+        count: s.count,
+        total: Math.round(total * 100) / 100,
+        avg: Math.round((total / s.nums.length) * 100) / 100,
+        min: Math.min(...s.nums),
+        max: Math.max(...s.nums),
+      };
+    }
+    return {
+      fieldName: s.fieldName,
+      displayName: s.displayName,
+      type: s.type,
+      count: s.count,
+    };
+  });
+
+  return {
+    evaluatedAt: new Date().toISOString(),
+    entries,
+    fieldSummaries,
+    evaluatedScriptCount,
+    failedScriptCount,
+    numericTotalGbp: Math.round(numericTotalGbp * 100) / 100,
+  };
+}
+
+/**
+ * Replaces @number script expression lines with frozen numeric values from materialized entries
+ * while keeping a non-tag provenance note showing the original formula.
+ */
+export function applyFrozenValuesToDiagrams(
+  diagramsMap: Record<string, WorkspaceSnapshotDiagramFile>,
+  entries: MaterializedAggregationEntry[]
+): Record<string, WorkspaceSnapshotDiagramFile> {
+  const cloned: Record<string, WorkspaceSnapshotDiagramFile> = JSON.parse(JSON.stringify(diagramsMap));
+  if (!entries || entries.length === 0) return cloned;
+
+  const entryByNodeAndExpr = new Map<string, MaterializedAggregationEntry>();
+  for (const e of entries) {
+    if (e.type === 'number' && e.isScriptEvaluated && e.evaluationStatus === 'ok' && typeof e.numericValue === 'number') {
+      entryByNodeAndExpr.set(`${e.diagramFilename}::${e.pageId}::${e.nodeId}::${e.fieldName}::${e.rawValue}`, e);
+    }
+  }
+
+  const freezeText = (text: string, diagramFilename: string, pageId: string, nodeId: string): string => {
+    if (!text || !text.includes('@')) return text;
+    const lines = text.split(/\r?\n/);
+    const outLines: string[] = [];
+    for (const line of lines) {
+      const stripped = stripWordColorMarkup(line).trim();
+      const match = stripped.match(AGGREGATION_LINE_REGEX);
+      if (match && match[1].toLowerCase() === 'number') {
+        const displayName = match[2].trim();
+        const fieldName = displayName.toLowerCase();
+        const rawVal = match[3].trim();
+        const found = entryByNodeAndExpr.get(`${diagramFilename}::${pageId}::${nodeId}::${fieldName}::${rawVal}`);
+        if (found && typeof found.numericValue === 'number') {
+          outLines.push(`@number ${displayName}: ${found.numericValue}`);
+          outLines.push(`Frozen formula: ${rawVal} (${found.formattedValue || found.numericValue})`);
+          continue;
+        }
+      }
+      outLines.push(line);
+    }
+    return outLines.join('\n');
+  };
+
+  for (const diag of Object.values(cloned)) {
+    if (!diag?.document?.pages) continue;
+    for (const page of diag.document.pages) {
+      for (const node of page.nodes || []) {
+        if (typeof node.documentation?.description === 'string') {
+          node.documentation.description = freezeText(node.documentation.description, diag.filename, page.id, node.id);
+        }
+        if (typeof node.data?.description === 'string') {
+          node.data.description = freezeText(node.data.description, diag.filename, page.id, node.id);
+        }
+        if (typeof node.data?.notes === 'string') {
+          node.data.notes = freezeText(node.data.notes, diag.filename, page.id, node.id);
+        }
+        if (Array.isArray(node.stickyNotes)) {
+          node.stickyNotes.forEach(sn => {
+            if (typeof sn.text === 'string') {
+              sn.text = freezeText(sn.text, diag.filename, page.id, node.id);
+            }
+          });
+        }
+      }
+    }
+  }
+
+  return cloned;
+}
+

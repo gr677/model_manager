@@ -290,3 +290,84 @@ export interface SyncQueueItem {
   payload: any;
   status: 'pending' | 'synced' | 'failed';
 }
+
+export type SnapshotKind = 'standard' | 'materialized';
+
+export interface MaterializedAggregationEntry {
+  itemKey: string;
+  diagramFilename: string;
+  diagramTitle: string;
+  pageId: string;
+  pageTitle: string;
+  nodeId: string;
+  nodeLabel: string;
+  fieldName: string;
+  displayName: string;
+  type: 'number' | 'date' | 'text';
+  rawLine: string;
+  rawValue: string;
+  isScriptEvaluated: boolean;
+  functionName?: string;
+  parameters?: Array<string | number | boolean>;
+  parametersRaw?: string;
+  numericValue?: number;
+  formattedValue?: string;
+  dateValueIso?: string;
+  textValue?: string;
+  evaluationStatus: 'ok' | 'error' | 'literal';
+  evaluationError?: string;
+}
+
+export interface MaterializedFieldSummary {
+  fieldName: string;
+  displayName: string;
+  type: 'number' | 'date' | 'text';
+  count: number;
+  total?: number;
+  avg?: number;
+  min?: number;
+  max?: number;
+}
+
+export interface WorkspaceSnapshotDiagramFile {
+  filename: string;
+  name: string;
+  lastModified: string;
+  document: DiagramDocument;
+}
+
+export interface WorkspaceSnapshotStats {
+  diagramCount: number;
+  pageCount: number;
+  nodeCount: number;
+  edgeCount: number;
+  scriptCount: number;
+  materializedEntryCount: number;
+  evaluatedScriptCount: number;
+  failedScriptCount: number;
+  numericTotalGbp?: number;
+}
+
+export interface WorkspaceSnapshot {
+  id: string;
+  workspaceId: string;
+  snapshotNumber: number;
+  name: string;
+  description: string;
+  changesSummary: string;
+  createdAt: string;
+  createdBy: string;
+  kind: SnapshotKind;
+  pairedSnapshotId?: string;
+  activeDiagramFilename: string;
+  activePageId: string;
+  diagrams?: Record<string, WorkspaceSnapshotDiagramFile>;
+  scripts?: Record<string, string>;
+  stats: WorkspaceSnapshotStats;
+  materializedAggregations?: {
+    evaluatedAt: string;
+    entries: MaterializedAggregationEntry[];
+    fieldSummaries: MaterializedFieldSummary[];
+  };
+}
+

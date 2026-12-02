@@ -1993,20 +1993,24 @@ app.post('/api/workspaces/:workspaceId/scripts/evaluate-batch', async (req: Requ
     }
 
     const results: Record<string, { result: number; formatted: string }> = {};
+    const errors: Record<string, string> = {};
     await Promise.all(
       expressions.map(async (expr: string) => {
+        if (typeof expr !== 'string' || !expr.trim()) return;
         try {
           const evalRes = await evaluateScriptExpression(workspaceId, expr);
           if (evalRes.success && typeof evalRes.result === 'number') {
             results[expr] = { result: evalRes.result, formatted: evalRes.formatted || `£${evalRes.result.toFixed(2)}` };
+          } else {
+            errors[expr] = evalRes.error || 'Evaluation failed';
           }
-        } catch {
-          // ignore individual expression errors
+        } catch (err: any) {
+          errors[expr] = err?.message || 'Evaluation threw exception';
         }
       })
     );
 
-    res.json({ success: true, results });
+    res.json({ success: true, results, errors });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message || 'Batch evaluation failed' });
   }
@@ -4895,6 +4899,328 @@ app.post('/api/workspaces/:workspaceId/python-export', async (req: Request, res:
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to export Python files' });
+  }
+});
+
+// ==========================================
+// 13. FULL WORKSPACE SNAPSHOTS API (STANDARD & MATERIALIZED)
+// ==========================================
+function getSafeWorkspaceSnapshotPaths(workspaceId: string, snapshotId?: string): {
+  safeWs: string;
+  wsDir: string;
+  dataDir: string;
+  scriptsDir: string;
+  snapshotsDir: string;
+  safeSnapshotId?: string;
+  snapshotFile?: string;
+} {
+  const storageRoot = path.resolve(getPhysicalStorageDir());
+  const rawWs = String(workspaceId || '').trim();
+  const safeWs = sanitizeName(rawWs);
+  if (!safeWs || safeWs === '.' || safeWs === '..') {
+    throw new Error('Invalid workspaceId');
+  }
+  const wsDir = path.resolve(storageRoot, safeWs);
+  if (!wsDir.startsWith(storageRoot + path.sep)) {
+    throw new Error('Workspace path escapes configured storage root');
+  }
+  const dataDir = path.resolve(wsDir, 'data');
+  const scriptsDir = path.resolve(wsDir, 'scripts');
+  const snapshotsDir = path.resolve(wsDir, 'snapshots');
+
+  if (!dataDir.startsWith(wsDir + path.sep) || !snapshotsDir.startsWith(wsDir + path.sep)) {
+    throw new Error('Invalid workspace subdirectory path');
+  }
+
+  if (snapshotId !== undefined) {
+    const rawId = String(snapshotId || '').trim().replace(/\.json$/i, '');
+    const safeSnapshotId = sanitizeName(rawId);
+    if (!safeSnapshotId || safeSnapshotId === '.' || safeSnapshotId === '..') {
+      throw new Error('Invalid snapshotId');
+    }
+    const snapshotFile = path.resolve(snapshotsDir, `${safeSnapshotId}.json`);
+    if (!snapshotFile.startsWith(snapshotsDir + path.sep)) {
+      throw new Error('Snapshot path escapes workspace snapshot directory');
+    }
+    return { safeWs, wsDir, dataDir, scriptsDir, snapshotsDir, safeSnapshotId, snapshotFile };
+  }
+
+  return { safeWs, wsDir, dataDir, scriptsDir, snapshotsDir };
+}
+
+function summarizeSnapshotForList(snapshot: any, includeFull: boolean): any {
+  if (includeFull) return snapshot;
+  const { diagrams, scripts, ...rest } = snapshot || {};
+  return rest;
+}
+
+// List workspace snapshots (newest first)
+app.get('/api/workspaces/:workspaceId/snapshots', async (req: Request, res: Response) => {
+  try {
+    const paths = getSafeWorkspaceSnapshotPaths(req.params.workspaceId);
+    await fsp.mkdir(paths.snapshotsDir, { recursive: true });
+    const includeFull = req.query.full === 'true';
+
+    const entries = await fsp.readdir(paths.snapshotsDir, { withFileTypes: true });
+    const jsonFiles = entries.filter(e => e.isFile() && e.name.toLowerCase().endsWith('.json'));
+
+    const snapshots: any[] = [];
+    for (const file of jsonFiles) {
+      const candidatePath = path.resolve(paths.snapshotsDir, file.name);
+      if (!candidatePath.startsWith(paths.snapshotsDir + path.sep)) continue;
+      try {
+        const raw = await fsp.readFile(candidatePath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.id === 'string') {
+          snapshots.push(summarizeSnapshotForList(parsed, includeFull));
+        }
+      } catch {
+        // Ignore corrupted individual snapshot files
+      }
+    }
+
+    snapshots.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    res.json({ success: true, snapshots });
+  } catch (err: any) {
+    const status = /Invalid|escapes/.test(err?.message || '') ? 400 : 500;
+    res.status(status).json({ success: false, error: err?.message || 'Failed to list snapshots' });
+  }
+});
+
+// Get single full workspace snapshot (with diagrams & scripts)
+app.get('/api/workspaces/:workspaceId/snapshots/:snapshotId', async (req: Request, res: Response) => {
+  try {
+    const paths = getSafeWorkspaceSnapshotPaths(req.params.workspaceId, req.params.snapshotId);
+    if (!paths.snapshotFile || !fs.existsSync(paths.snapshotFile)) {
+      return res.status(404).json({ success: false, error: 'Snapshot not found' });
+    }
+    const raw = await fsp.readFile(paths.snapshotFile, 'utf-8');
+    const snapshot = JSON.parse(raw);
+    res.json({ success: true, snapshot });
+  } catch (err: any) {
+    const status = /Invalid|escapes/.test(err?.message || '') ? 400 : 500;
+    res.status(status).json({ success: false, error: err?.message || 'Failed to read snapshot' });
+  }
+});
+
+// Create full workspace snapshot (Standard or Materialized)
+app.post('/api/workspaces/:workspaceId/snapshots', async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const requestedId = typeof body.id === 'string' && body.id.trim()
+      ? body.id.trim()
+      : `snap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const paths = getSafeWorkspaceSnapshotPaths(req.params.workspaceId, requestedId);
+
+    await fsp.mkdir(paths.dataDir, { recursive: true });
+    await fsp.mkdir(paths.scriptsDir, { recursive: true });
+    await fsp.mkdir(paths.snapshotsDir, { recursive: true });
+
+    const kind = body.kind === 'materialized' ? 'materialized' : 'standard';
+    const name = typeof body.name === 'string' && body.name.trim()
+      ? body.name.trim().slice(0, 160)
+      : `Snapshot ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`;
+    const description = typeof body.description === 'string' ? body.description.trim().slice(0, 1000) : '';
+    const changesSummary = typeof body.changesSummary === 'string' ? body.changesSummary.trim().slice(0, 1000) : '';
+    const createdBy = typeof body.createdBy === 'string' && body.createdBy.trim() ? body.createdBy.trim().slice(0, 120) : 'Current User';
+
+    // Collect diagrams passed from client and supplement with any .json files on disk not yet in client map
+    const diagramsMap: Record<string, any> = {};
+    if (body.diagrams && typeof body.diagrams === 'object') {
+      for (const [key, val] of Object.entries<any>(body.diagrams)) {
+        if (!val || typeof val !== 'object' || !val.document || !Array.isArray(val.document.pages)) continue;
+        const safeFile = sanitizeName(String(val.filename || key));
+        if (!safeFile || !safeFile.toLowerCase().endsWith('.json')) continue;
+        diagramsMap[safeFile] = {
+          filename: safeFile,
+          name: String(val.name || val.document?.name || safeFile.replace(/\.json$/i, '')),
+          lastModified: String(val.lastModified || new Date().toISOString()),
+          document: val.document,
+        };
+      }
+    }
+
+    if (fs.existsSync(paths.dataDir)) {
+      const diskFiles = await fsp.readdir(paths.dataDir, { withFileTypes: true });
+      for (const file of diskFiles) {
+        if (!file.isFile() || !file.name.toLowerCase().endsWith('.json')) continue;
+        const safeFile = sanitizeName(file.name);
+        if (diagramsMap[safeFile]) continue;
+        const diskPath = path.resolve(paths.dataDir, file.name);
+        if (!diskPath.startsWith(paths.dataDir + path.sep)) continue;
+        try {
+          const content = await fsp.readFile(diskPath, 'utf-8');
+          const parsedDoc = JSON.parse(content);
+          if (parsedDoc && Array.isArray(parsedDoc.pages)) {
+            const st = await fsp.stat(diskPath);
+            diagramsMap[safeFile] = {
+              filename: safeFile,
+              name: parsedDoc.name || safeFile.replace(/\.json$/i, ''),
+              lastModified: st.mtime.toISOString(),
+              document: parsedDoc,
+            };
+          }
+        } catch {
+          // Ignore unreadable json files
+        }
+      }
+    }
+
+    // Read top-level .py scripts in <ws>/scripts
+    const scriptsMap: Record<string, string> = {};
+    if (body.scripts && typeof body.scripts === 'object') {
+      for (const [sKey, sCode] of Object.entries<any>(body.scripts)) {
+        const safeScript = sanitizeName(sKey);
+        if (safeScript.toLowerCase().endsWith('.py') && typeof sCode === 'string') {
+          scriptsMap[safeScript] = sCode;
+        }
+      }
+    } else if (fs.existsSync(paths.scriptsDir)) {
+      const scriptEntries = await fsp.readdir(paths.scriptsDir, { withFileTypes: true });
+      for (const entry of scriptEntries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.py')) continue;
+        const scriptPath = path.resolve(paths.scriptsDir, entry.name);
+        if (!scriptPath.startsWith(paths.scriptsDir + path.sep)) continue;
+        try {
+          scriptsMap[entry.name] = await fsp.readFile(scriptPath, 'utf-8');
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // Recompute stats cleanly on server
+    let pageCount = 0;
+    let nodeCount = 0;
+    let edgeCount = 0;
+    for (const diag of Object.values(diagramsMap)) {
+      const pages = Array.isArray(diag?.document?.pages) ? diag.document.pages : [];
+      pageCount += pages.length;
+      for (const p of pages) {
+        nodeCount += Array.isArray(p?.nodes) ? p.nodes.length : 0;
+        edgeCount += Array.isArray(p?.edges) ? p.edges.length : 0;
+      }
+    }
+
+    const existingSnaps = (await fsp.readdir(paths.snapshotsDir)).filter(f => f.toLowerCase().endsWith('.json'));
+    const nextNumber = typeof body.snapshotNumber === 'number' && body.snapshotNumber > 0
+      ? body.snapshotNumber
+      : existingSnaps.length + 1;
+
+    const materializedAggregations =
+      kind === 'materialized' && body.materializedAggregations && typeof body.materializedAggregations === 'object'
+        ? body.materializedAggregations
+        : undefined;
+
+    const entriesArr = Array.isArray(materializedAggregations?.entries) ? materializedAggregations.entries : [];
+    const evaluatedScriptCount = entriesArr.filter((e: any) => e.isScriptEvaluated && e.evaluationStatus === 'ok').length;
+    const failedScriptCount = entriesArr.filter((e: any) => e.isScriptEvaluated && e.evaluationStatus === 'error').length;
+    const numericTotalGbp = entriesArr
+      .filter((e: any) => e.type === 'number' && typeof e.numericValue === 'number')
+      .reduce((acc: number, e: any) => acc + e.numericValue, 0);
+
+    const snapshotPayload = {
+      id: paths.safeSnapshotId!,
+      workspaceId: paths.safeWs,
+      snapshotNumber: nextNumber,
+      name,
+      description,
+      changesSummary,
+      createdAt: typeof body.createdAt === 'string' && body.createdAt ? body.createdAt : new Date().toISOString(),
+      createdBy,
+      kind,
+      pairedSnapshotId: typeof body.pairedSnapshotId === 'string' ? body.pairedSnapshotId : undefined,
+      activeDiagramFilename: typeof body.activeDiagramFilename === 'string' ? body.activeDiagramFilename : 'root.json',
+      activePageId: typeof body.activePageId === 'string' ? body.activePageId : '',
+      diagrams: diagramsMap,
+      scripts: scriptsMap,
+      stats: {
+        diagramCount: Object.keys(diagramsMap).length,
+        pageCount,
+        nodeCount,
+        edgeCount,
+        scriptCount: Object.keys(scriptsMap).length,
+        materializedEntryCount: entriesArr.length,
+        evaluatedScriptCount,
+        failedScriptCount,
+        numericTotalGbp: kind === 'materialized' ? Math.round(numericTotalGbp * 100) / 100 : undefined,
+      },
+      ...(materializedAggregations ? { materializedAggregations } : {}),
+    };
+
+    await fsp.writeFile(paths.snapshotFile!, JSON.stringify(snapshotPayload, null, 2), 'utf-8');
+    logDebug('success', 'SNAPSHOT', `Saved ${kind} workspace snapshot "${snapshotPayload.id}" for "${paths.safeWs}" (${snapshotPayload.stats.diagramCount} diagrams, ${pageCount} pages)`);
+    res.status(201).json({ success: true, snapshot: summarizeSnapshotForList(snapshotPayload, false) });
+  } catch (err: any) {
+    const status = /Invalid|escapes/.test(err?.message || '') ? 400 : 500;
+    res.status(status).json({ success: false, error: err?.message || 'Failed to save workspace snapshot' });
+  }
+});
+
+// Restore workspace snapshot (restores all diagram files & scripts)
+app.post('/api/workspaces/:workspaceId/snapshots/:snapshotId/restore', async (req: Request, res: Response) => {
+  try {
+    const paths = getSafeWorkspaceSnapshotPaths(req.params.workspaceId, req.params.snapshotId);
+    if (!paths.snapshotFile || !fs.existsSync(paths.snapshotFile)) {
+      return res.status(404).json({ success: false, error: 'Snapshot not found' });
+    }
+
+    const raw = await fsp.readFile(paths.snapshotFile, 'utf-8');
+    const snapshot = JSON.parse(raw);
+    const diagramsToWrite =
+      req.body?.diagramsOverride && typeof req.body.diagramsOverride === 'object'
+        ? req.body.diagramsOverride
+        : snapshot.diagrams;
+
+    if (!diagramsToWrite || typeof diagramsToWrite !== 'object') {
+      return res.status(400).json({ success: false, error: 'Snapshot does not contain diagram files to restore' });
+    }
+
+    await fsp.mkdir(paths.dataDir, { recursive: true });
+    await fsp.mkdir(paths.scriptsDir, { recursive: true });
+
+    const restoredFiles: string[] = [];
+    for (const [rawKey, entry] of Object.entries<any>(diagramsToWrite)) {
+      const doc = entry?.document;
+      if (!doc || !Array.isArray(doc.pages)) continue;
+      let safeFile = sanitizeName(String(entry?.filename || rawKey));
+      if (!safeFile.toLowerCase().endsWith('.json')) safeFile += '.json';
+      const destPath = path.resolve(paths.dataDir, safeFile);
+      if (!destPath.startsWith(paths.dataDir + path.sep)) continue;
+      await fsp.writeFile(destPath, JSON.stringify(doc, null, 2), 'utf-8');
+      restoredFiles.push(safeFile);
+    }
+
+    if (snapshot.scripts && typeof snapshot.scripts === 'object') {
+      for (const [rawScript, code] of Object.entries<any>(snapshot.scripts)) {
+        if (typeof code !== 'string') continue;
+        const safeScript = sanitizeName(rawScript);
+        if (!safeScript.toLowerCase().endsWith('.py')) continue;
+        const destScript = path.resolve(paths.scriptsDir, safeScript);
+        if (!destScript.startsWith(paths.scriptsDir + path.sep)) continue;
+        await fsp.writeFile(destScript, code, 'utf-8');
+      }
+    }
+
+    logDebug('success', 'SNAPSHOT', `Restored snapshot "${paths.safeSnapshotId}" into workspace "${paths.safeWs}" (${restoredFiles.length} diagram files)`);
+    res.json({ success: true, restoredFiles, snapshot });
+  } catch (err: any) {
+    const status = /Invalid|escapes/.test(err?.message || '') ? 400 : 500;
+    res.status(status).json({ success: false, error: err?.message || 'Failed to restore workspace snapshot' });
+  }
+});
+
+// Delete a workspace snapshot
+app.delete('/api/workspaces/:workspaceId/snapshots/:snapshotId', async (req: Request, res: Response) => {
+  try {
+    const paths = getSafeWorkspaceSnapshotPaths(req.params.workspaceId, req.params.snapshotId);
+    if (paths.snapshotFile && fs.existsSync(paths.snapshotFile)) {
+      await fsp.unlink(paths.snapshotFile);
+    }
+    res.json({ success: true, deletedId: paths.safeSnapshotId });
+  } catch (err: any) {
+    const status = /Invalid|escapes/.test(err?.message || '') ? 400 : 500;
+    res.status(status).json({ success: false, error: err?.message || 'Failed to delete snapshot' });
   }
 });
 

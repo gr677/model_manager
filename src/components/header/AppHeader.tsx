@@ -47,6 +47,7 @@ import {
   Upload,
   Fish,
   RotateCw,
+  TrendingUp,
 } from 'lucide-react';
 import { THEMES } from '../../utils/themeConfig';
 import { workspaceService } from '../../services/workspaceService';
@@ -82,6 +83,8 @@ interface AppHeaderProps {
   onOpenGallery: () => void;
   onOpenGitHubModal: () => void;
   onOpenVersionsModal: () => void;
+  onOpenSnapshotCompareModal?: () => void;
+  workspaceSnapshotCount?: number;
   onOpenRestApiModal: () => void;
   onOpenOfflineModal: () => void;
   onChangeRole: (newRole: UserRole) => void;
@@ -128,6 +131,8 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onOpenGallery,
   onOpenGitHubModal,
   onOpenVersionsModal,
+  onOpenSnapshotCompareModal,
+  workspaceSnapshotCount,
   onOpenRestApiModal,
   onOpenOfflineModal,
   onChangeRole,
@@ -979,7 +984,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 <span className="text-[10px] font-mono text-slate-400">{activeWorkspaceName || 'workspace1'}</span>
               </button>
 
-              {/* Version History */}
+              {/* Workspace Snapshots */}
               <button
                 type="button"
                 onClick={() => {
@@ -992,10 +997,36 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               >
                 <div className="flex items-center gap-2">
                   <History className="w-3.5 h-3.5 text-blue-400" />
-                  <span>Version Snapshots</span>
+                  <span>Workspace Snapshots</span>
                 </div>
-                <span className="text-[10px] font-mono text-slate-400">{document.versions.length} commits</span>
+                <span className="text-[10px] font-mono text-slate-400">
+                  {typeof workspaceSnapshotCount === 'number'
+                    ? `${workspaceSnapshotCount} saved`
+                    : `${document.versions.length} commits`}
+                </span>
               </button>
+
+              {/* Compare Snapshot Values */}
+              {onOpenSnapshotCompareModal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsToolsDropdownOpen(false);
+                    onOpenSnapshotCompareModal();
+                  }}
+                  className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
+                    isDark ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Compare Snapshot Values</span>
+                  </div>
+                  <span className="text-[9px] font-mono px-1.5 py-0.2 bg-emerald-500/10 text-emerald-400 rounded">
+                    DIFF
+                  </span>
+                </button>
+              )}
 
               {/* REST API & JSON Data Explorer */}
               <button

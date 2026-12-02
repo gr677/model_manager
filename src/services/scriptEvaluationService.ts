@@ -182,6 +182,158 @@ class ScriptEvaluationService {
     }
   }
 
+  public parseScriptCall(text: string): {
+    isScript: boolean;
+    functionName?: string;
+    parameters?: Array<string | number | boolean>;
+    parametersRaw?: string;
+  } {
+    if (!text || typeof text !== 'string') return { isScript: false };
+    const trimmed = text.trim();
+    const match = trimmed.match(/^([a-zA-Z0-9_-]+)\s*\(([\s\S]*)\)$/);
+    if (!match) return { isScript: false };
+
+    const functionName = match[1];
+    const parametersRaw = match[2].trim();
+    const parameters: Array<string | number | boolean> = [];
+
+    if (parametersRaw.length > 0) {
+      let current = '';
+      let inQuote: string | null = null;
+      let escaped = false;
+
+      const pushToken = (rawToken: string) => {
+        const token = rawToken.trim();
+        if (!token) return;
+        if (
+          (token.startsWith('"') && token.endsWith('"')) ||
+          (token.startsWith("'") && token.endsWith("'"))
+        ) {
+          parameters.push(token.slice(1, -1));
+        } else if (token.toLowerCase() === 'true') {
+          parameters.push(true);
+        } else if (token.toLowerCase() === 'false') {
+          parameters.push(false);
+        } else if (/^-?\d+(\.\d+)?$/.test(token)) {
+          parameters.push(parseFloat(token));
+        } else {
+          parameters.push(token);
+        }
+      };
+
+      for (let i = 0; i < parametersRaw.length; i++) {
+        const ch = parametersRaw[i];
+        if (escaped) {
+          current += ch;
+          escaped = false;
+          continue;
+        }
+        if (ch === '\\') {
+          current += ch;
+          escaped = true;
+          continue;
+        }
+        if (inQuote) {
+          current += ch;
+          if (ch === inQuote) {
+            inQuote = null;
+          }
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          inQuote = ch;
+          current += ch;
+          continue;
+        }
+        if (ch === ',') {
+          pushToken(current);
+          current = '';
+          continue;
+        }
+        current += ch;
+      }
+      if (current.trim()) {
+        pushToken(current);
+      }
+    }
+
+    return {
+      isScript: true,
+      functionName,
+      parameters,
+      parametersRaw,
+    };
+  }
+
+  public async evaluateExpressionsFresh(
+    workspaceId: string,
+    expressions: string[]
+  ): Promise<Record<string, { success: boolean; result?: number; formatted?: string; error?: string }>> {
+    const wsId = workspaceId || 'workspace1';
+    const unique = Array.from(new Set(expressions.map(e => e.trim()).filter(e => this.isScriptExpression(e))));
+    const out: Record<string, { success: boolean; result?: number; formatted?: string; error?: string }> = {};
+    if (unique.length === 0) return out;
+
+    try {
+      const resp = await fetch(`/api/workspaces/${encodeURIComponent(wsId)}/scripts/evaluate-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expressions: unique }),
+      });
+
+      if (!resp.ok) {
+        const errBody = await resp.json().catch(() => ({}));
+        const errMsg = errBody?.error || `HTTP ${resp.status}`;
+        unique.forEach(expr => {
+          out[expr] = { success: false, error: errMsg };
+        });
+        return out;
+      }
+
+      const data = await resp.json();
+      const resultsMap = (data?.results && typeof data.results === 'object') ? data.results : {};
+      const errorsMap = (data?.errors && typeof data.errors === 'object') ? data.errors : {};
+      let updated = false;
+
+      for (const expr of unique) {
+        const resObj = resultsMap[expr];
+        if (resObj && typeof resObj.result === 'number' && !Number.isNaN(resObj.result)) {
+          const formatted = resObj.formatted || `£${resObj.result.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+          out[expr] = {
+            success: true,
+            result: resObj.result,
+            formatted,
+          };
+          const key = this.makeKey(wsId, expr);
+          this.cache.set(key, {
+            expression: expr,
+            result: resObj.result,
+            formatted,
+            timestamp: Date.now(),
+          });
+          updated = true;
+        } else {
+          out[expr] = {
+            success: false,
+            error: errorsMap[expr] || 'Script returned no numeric result',
+          };
+        }
+      }
+
+      if (updated) {
+        this.saveToStorage();
+        this.notify();
+      }
+    } catch (e: any) {
+      const errMsg = e?.message || 'Batch evaluation request failed';
+      unique.forEach(expr => {
+        out[expr] = { success: false, error: errMsg };
+      });
+    }
+
+    return out;
+  }
+
   public async refreshAllRates(workspaceId: string, extraExpressions: string[] = []): Promise<void> {
     const wsId = workspaceId || 'workspace1';
     // Clear in-memory cache and re-fetch all cached + discovered script expressions
