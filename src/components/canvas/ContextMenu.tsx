@@ -34,6 +34,7 @@ import {
   Database,
   Sparkles,
   Workflow,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { THEMES } from '../../utils/themeConfig';
 import { getDefaultConnectorStyleForDiagram } from '../../utils/diagramConnectorConfig';
@@ -68,6 +69,7 @@ interface ContextMenuProps {
   onOpenEditModal: (node: DiagramNode) => void;
   onQuickAddColumn?: (nodeId: string) => void;
   onQuickAddMethod?: (nodeId: string) => void;
+  onQuickAddActivation?: (nodeId: string) => void;
   onChangeColor: (nodeId: string, fill: string, stroke: string) => void;
   onOpenDoc: (node: DiagramNode) => void;
   onResetZoom: () => void;
@@ -110,6 +112,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onOpenEditModal,
   onQuickAddColumn,
   onQuickAddMethod,
+  onQuickAddActivation,
   onChangeColor,
   onOpenDoc,
   onResetZoom,
@@ -179,6 +182,14 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
     { label: 'Rose', fill: 'rgba(136, 19, 55, 0.9)', stroke: '#f43f5e' },
     { label: 'Teal', fill: 'rgba(19, 78, 74, 0.9)', stroke: '#14b8a6' },
     { label: 'Light Clean', fill: '#f8fafc', stroke: '#64748b' },
+    ...(diagramType === 'uml-sequence' ||
+    selectedNode?.type === 'uml-sequence-lifeline' ||
+    selectedNode?.type === 'uml-sequence-fragment'
+      ? [
+          { label: 'Seq Green', fill: '#ffffff', stroke: '#84cc16' },
+          { label: 'Seq Indigo', fill: '#ffffff', stroke: '#6366f1' },
+        ]
+      : []),
   ];
 
   const candidateNodes = otherNodes.filter(n => n.id !== selectedNode?.id);
@@ -551,6 +562,24 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             </button>
           )}
 
+          {/* UML Sequence Quick Activation Bar */}
+          {selectedNode.type === 'uml-sequence-lifeline' && onQuickAddActivation && !isReadOnly && (
+            <button
+              onClick={() => {
+                onQuickAddActivation(selectedNode.id);
+                onClose();
+              }}
+              className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-2 transition-colors cursor-pointer ${
+                isDark
+                  ? 'hover:bg-slate-800 hover:text-white text-teal-400'
+                  : 'hover:bg-teal-50 text-teal-700'
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>+ Add Activation Bar</span>
+            </button>
+          )}
+
           {/* DUPLICATE NODE */}
           {!isReadOnly && (
             <button
@@ -873,6 +902,104 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
                 {selectedEdge.lineStyle || 'solid'}
               </span>
             </button>
+          )}
+
+          {/* UML Sequence Message Presets & Direction Swap */}
+          {selectedEdge && onUpdateEdge && !isReadOnly && (
+            <div className="px-2.5 py-1 space-y-1">
+              <div className={`text-[10px] font-mono uppercase ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
+                UML Sequence Message
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateEdge({
+                      ...selectedEdge,
+                      lineStyle: 'solid',
+                      markerEnd: 'open-arrow',
+                      markerStart: 'none',
+                      color: isDark ? '#e2e8f0' : '#1e293b',
+                    });
+                    onClose();
+                  }}
+                  className={`py-1 px-1.5 rounded border text-[10px] font-mono transition-colors cursor-pointer ${
+                    (selectedEdge.lineStyle || 'solid') === 'solid' && selectedEdge.markerEnd === 'open-arrow'
+                      ? 'bg-emerald-600/25 border-emerald-500 text-emerald-300 font-bold'
+                      : isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Call &gt;
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateEdge({
+                      ...selectedEdge,
+                      lineStyle: 'solid',
+                      markerEnd: 'arrow',
+                      markerStart: 'none',
+                      color: isDark ? '#e2e8f0' : '#1e293b',
+                    });
+                    onClose();
+                  }}
+                  className={`py-1 px-1.5 rounded border text-[10px] font-mono transition-colors cursor-pointer ${
+                    (selectedEdge.lineStyle || 'solid') === 'solid' && selectedEdge.markerEnd === 'arrow'
+                      ? 'bg-blue-600/25 border-blue-500 text-blue-300 font-bold'
+                      : isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Sync ▶
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateEdge({
+                      ...selectedEdge,
+                      lineStyle: 'dashed',
+                      markerEnd: 'open-arrow',
+                      markerStart: 'none',
+                      color: '#0ea5e9',
+                    });
+                    onClose();
+                  }}
+                  className={`py-1 px-1.5 rounded border text-[10px] font-mono transition-colors cursor-pointer ${
+                    selectedEdge.lineStyle === 'dashed' && selectedEdge.markerEnd === 'open-arrow'
+                      ? 'bg-sky-600/25 border-sky-500 text-sky-300 font-bold'
+                      : isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Return ⇠
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateEdge({
+                      ...selectedEdge,
+                      sourceNodeId: selectedEdge.targetNodeId,
+                      targetNodeId: selectedEdge.sourceNodeId,
+                      sourceAnchor: selectedEdge.targetAnchor,
+                      targetAnchor: selectedEdge.sourceAnchor,
+                    });
+                    onClose();
+                  }}
+                  className={`py-1 px-1.5 rounded border text-[10px] font-mono transition-colors cursor-pointer flex items-center justify-center gap-1 ${
+                    isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3 h-3" />
+                  <span>Swap</span>
+                </button>
+              </div>
+            </div>
           )}
 
           {/* Line Width Quick Selector */}

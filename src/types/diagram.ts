@@ -165,9 +165,19 @@ export type NodeAnchor =
   | 'left-top'
   | string;
 
+export interface SequenceActivationBar {
+  id: string;
+  startY: number;
+  endY: number;
+  fill?: string;
+  stroke?: string;
+}
+
 export type EdgeMarkerType =
   | 'none'
   | 'arrow'
+  | 'open-arrow'
+  | 'async-arrow'
   | 'crow-foot'
   | 'crow-foot-one' // Exactly one (1)
   | 'crow-foot-many' // Many (*)

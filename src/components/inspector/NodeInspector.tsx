@@ -64,6 +64,8 @@ import {
   Type,
   Bold,
   Italic,
+  ArrowLeftRight,
+  User,
 } from 'lucide-react';
 import { workspaceService } from '../../services/workspaceService';
 import {
@@ -88,6 +90,9 @@ import {
   NODE_ANCHOR_DEFINITIONS,
   NodeAnchor,
   getNodeAnchorCoords,
+  isSequenceVerticalNode,
+  parseSequenceAnchor,
+  clampSequenceYOffset,
 } from '../../utils/diagramAnchors';
 import {
   buildOrthogonalVertices,
@@ -201,14 +206,23 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
     const targetNode = currentPage.nodes.find(n => n.id === selectedEdge.targetNodeId);
     const defaultRouting = getDefaultConnectorStyleForDiagram(currentPage.diagramType);
     const isReadOnly = userRole === 'viewer';
+    const isSequenceEdge =
+      currentPage.diagramType === 'uml-sequence' ||
+      isSequenceVerticalNode(sourceNode) ||
+      isSequenceVerticalNode(targetNode) ||
+      String(selectedEdge.sourceAnchor || '').startsWith('seq') ||
+      String(selectedEdge.targetAnchor || '').startsWith('seq');
 
     const edgeColors = [
+      { label: 'Ink / Dark', color: '#1e293b' },
       { label: 'Slate', color: '#94a3b8' },
-      { label: 'Blue', color: '#38bdf8' },
-      { label: 'Emerald', color: '#34d399' },
-      { label: 'Amber', color: '#fbbf24' },
-      { label: 'Purple', color: '#c084fc' },
-      { label: 'Rose', color: '#fb7185' },
+      { label: 'Sky Blue', color: '#0ea5e9' },
+      { label: 'Blue', color: '#3b82f6' },
+      { label: 'Green', color: '#65a30d' },
+      { label: 'Indigo', color: '#6366f1' },
+      { label: 'Amber', color: '#f59e0b' },
+      { label: 'Rose', color: '#f43f5e' },
+      { label: 'Purple', color: '#a855f7' },
     ];
 
     return (
@@ -456,11 +470,119 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
             />
           </div>
 
+          {/* UML Sequence Quick Presets */}
+          {isSequenceEdge && (
+            <div>
+              <label className={`text-[10px] uppercase font-mono font-bold block mb-1.5 ${themeDef.textMutedClass}`}>
+                UML Sequence Message Presets
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={isReadOnly}
+                  onClick={() =>
+                    onUpdateEdge?.({
+                      ...selectedEdge,
+                      type: 'straight',
+                      lineStyle: 'solid',
+                      markerStart: 'none',
+                      markerEnd: 'open-arrow',
+                      color: themeDef.isDark ? '#e2e8f0' : '#1e293b',
+                      midOffset: undefined,
+                      waypoints: undefined,
+                    })
+                  }
+                  className={`p-1.5 rounded-lg border text-xs font-mono transition-colors text-left cursor-pointer ${
+                    (selectedEdge.lineStyle || 'solid') === 'solid' && selectedEdge.markerEnd === 'open-arrow'
+                      ? 'bg-emerald-600 text-white font-bold border-emerald-500'
+                      : themeDef.isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  Call (Solid &gt;)
+                </button>
+                <button
+                  type="button"
+                  disabled={isReadOnly}
+                  onClick={() =>
+                    onUpdateEdge?.({
+                      ...selectedEdge,
+                      type: 'straight',
+                      lineStyle: 'solid',
+                      markerStart: 'none',
+                      markerEnd: 'arrow',
+                      color: themeDef.isDark ? '#e2e8f0' : '#1e293b',
+                      midOffset: undefined,
+                      waypoints: undefined,
+                    })
+                  }
+                  className={`p-1.5 rounded-lg border text-xs font-mono transition-colors text-left cursor-pointer ${
+                    (selectedEdge.lineStyle || 'solid') === 'solid' && selectedEdge.markerEnd === 'arrow'
+                      ? 'bg-blue-600 text-white font-bold border-blue-500'
+                      : themeDef.isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  Sync (Filled ▶)
+                </button>
+                <button
+                  type="button"
+                  disabled={isReadOnly}
+                  onClick={() =>
+                    onUpdateEdge?.({
+                      ...selectedEdge,
+                      type: 'straight',
+                      lineStyle: 'dashed',
+                      markerStart: 'none',
+                      markerEnd: 'open-arrow',
+                      color: '#0ea5e9',
+                      midOffset: undefined,
+                      waypoints: undefined,
+                    })
+                  }
+                  className={`p-1.5 rounded-lg border text-xs font-mono transition-colors text-left cursor-pointer ${
+                    selectedEdge.lineStyle === 'dashed' && selectedEdge.markerEnd === 'open-arrow'
+                      ? 'bg-sky-600 text-white font-bold border-sky-500'
+                      : themeDef.isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  Return (Dashed ⇠)
+                </button>
+                <button
+                  type="button"
+                  disabled={isReadOnly}
+                  onClick={() =>
+                    onUpdateEdge?.({
+                      ...selectedEdge,
+                      sourceNodeId: selectedEdge.targetNodeId,
+                      targetNodeId: selectedEdge.sourceNodeId,
+                      sourceAnchor: selectedEdge.targetAnchor,
+                      targetAnchor: selectedEdge.sourceAnchor,
+                    })
+                  }
+                  className={`p-1.5 rounded-lg border text-xs font-mono transition-colors text-left flex items-center gap-1.5 cursor-pointer ${
+                    themeDef.isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>Swap Direction</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ERD Cardinality Quick Presets (Change 2) */}
-          <div>
-            <label className={`text-[10px] uppercase font-mono font-bold block mb-1.5 ${themeDef.textMutedClass}`}>
-              ERD Cardinality Quick Presets
-            </label>
+          {!isSequenceEdge && (
+            <div>
+              <label className={`text-[10px] uppercase font-mono font-bold block mb-1.5 ${themeDef.textMutedClass}`}>
+                ERD Cardinality Quick Presets
+              </label>
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
@@ -544,6 +666,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
               </button>
             </div>
           </div>
+          )}
 
           {/* Line Start Marker (Source End / Cardinality) */}
           <div>
@@ -559,13 +682,15 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
               }`}
             >
               <option value="none">None (Plain Line)</option>
+              <option value="open-arrow">Open Chevron Arrow (&gt; — UML Sequence)</option>
+              <option value="async-arrow">Half-Open Async Arrow (UML Async)</option>
+              <option value="arrow">Filled Arrow (Sync / Flow)</option>
               <option value="crow-one-only">One and Only One (1..1 - || double bars)</option>
               <option value="crow-zero-many">Zero through Many (0..* - O&gt;-- circle + crow's foot)</option>
               <option value="crow-one-many">One through Many (1..* - |&gt;-- bar + crow's foot)</option>
               <option value="crow-zero-one">Zero or One (0..1 - O| circle + bar)</option>
               <option value="crow-foot-many">Many (* - &gt;-- crow's foot)</option>
               <option value="crow-foot-one">Exactly One (1 - | single bar)</option>
-              <option value="arrow">Arrow (Flow)</option>
               <option value="diamond">Diamond (Composition)</option>
               <option value="diamond-filled">Filled Diamond (Aggregation)</option>
               <option value="circle">Circle Marker</option>
@@ -585,7 +710,9 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                 themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
               }`}
             >
-              <option value="arrow">Arrow (Flow)</option>
+              <option value="open-arrow">Open Chevron Arrow (&gt; — UML Sequence)</option>
+              <option value="async-arrow">Half-Open Async Arrow (UML Async)</option>
+              <option value="arrow">Filled Arrow (Sync / Flow)</option>
               <option value="crow-zero-many">Zero through Many (0..* - O&gt;-- circle + crow's foot)</option>
               <option value="crow-one-many">One through Many (1..* - |&gt;-- bar + crow's foot)</option>
               <option value="crow-one-only">One and Only One (1..1 - || double bars)</option>
@@ -599,45 +726,89 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
             </select>
           </div>
 
-          {/* Connection Attachment Points (Multi-point sticking) */}
+          {/* Connection Attachment Points (Multi-point sticking or Sequence Timeline Y-offset) */}
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className={`text-[10px] uppercase font-mono font-bold block mb-1.5 ${themeDef.textMutedClass}`}>
-                Source Point
+                {sourceNode && isSequenceVerticalNode(sourceNode) ? 'Source Timeline Y (px)' : 'Source Point'}
               </label>
-              <select
-                disabled={isReadOnly}
-                value={selectedEdge.sourceAnchor || 'bottom'}
-                onChange={e => onUpdateEdge?.({ ...selectedEdge, sourceAnchor: e.target.value as NodeAnchor })}
-                className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
-                  themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
-                }`}
-              >
-                {NODE_ANCHOR_DEFINITIONS.map(def => (
-                  <option key={def.id} value={def.id}>
-                    {def.label}
-                  </option>
-                ))}
-              </select>
+              {sourceNode && isSequenceVerticalNode(sourceNode) ? (
+                <input
+                  type="number"
+                  disabled={isReadOnly}
+                  value={
+                    parseSequenceAnchor(selectedEdge.sourceAnchor)?.yOffset ??
+                    Math.round(sourceNode.height * 0.35)
+                  }
+                  onChange={e => {
+                    const raw = parseInt(e.target.value || '0', 10);
+                    const clamped = clampSequenceYOffset(sourceNode, Number.isNaN(raw) ? 60 : raw);
+                    onUpdateEdge?.({
+                      ...selectedEdge,
+                      sourceAnchor: `seq:${clamped}` as NodeAnchor,
+                    });
+                  }}
+                  className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
+                    themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                  }`}
+                />
+              ) : (
+                <select
+                  disabled={isReadOnly}
+                  value={selectedEdge.sourceAnchor || 'bottom'}
+                  onChange={e => onUpdateEdge?.({ ...selectedEdge, sourceAnchor: e.target.value as NodeAnchor })}
+                  className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
+                    themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                  }`}
+                >
+                  {NODE_ANCHOR_DEFINITIONS.map(def => (
+                    <option key={def.id} value={def.id}>
+                      {def.label}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
             <div>
               <label className={`text-[10px] uppercase font-mono font-bold block mb-1.5 ${themeDef.textMutedClass}`}>
-                Target Point
+                {targetNode && isSequenceVerticalNode(targetNode) ? 'Target Timeline Y (px)' : 'Target Point'}
               </label>
-              <select
-                disabled={isReadOnly}
-                value={selectedEdge.targetAnchor || 'top'}
-                onChange={e => onUpdateEdge?.({ ...selectedEdge, targetAnchor: e.target.value as NodeAnchor })}
-                className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
-                  themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
-                }`}
-              >
-                {NODE_ANCHOR_DEFINITIONS.map(def => (
-                  <option key={def.id} value={def.id}>
-                    {def.label}
-                  </option>
-                ))}
-              </select>
+              {targetNode && isSequenceVerticalNode(targetNode) ? (
+                <input
+                  type="number"
+                  disabled={isReadOnly}
+                  value={
+                    parseSequenceAnchor(selectedEdge.targetAnchor)?.yOffset ??
+                    Math.round(targetNode.height * 0.35)
+                  }
+                  onChange={e => {
+                    const raw = parseInt(e.target.value || '0', 10);
+                    const clamped = clampSequenceYOffset(targetNode, Number.isNaN(raw) ? 60 : raw);
+                    onUpdateEdge?.({
+                      ...selectedEdge,
+                      targetAnchor: `seq:${clamped}` as NodeAnchor,
+                    });
+                  }}
+                  className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
+                    themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                  }`}
+                />
+              ) : (
+                <select
+                  disabled={isReadOnly}
+                  value={selectedEdge.targetAnchor || 'top'}
+                  onChange={e => onUpdateEdge?.({ ...selectedEdge, targetAnchor: e.target.value as NodeAnchor })}
+                  className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
+                    themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                  }`}
+                >
+                  {NODE_ANCHOR_DEFINITIONS.map(def => (
+                    <option key={def.id} value={def.id}>
+                      {def.label}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 
@@ -646,37 +817,49 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
             <label className={`text-[10px] uppercase font-mono font-bold block mb-1.5 ${themeDef.textMutedClass}`}>
               Line Color
             </label>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {edgeColors.map(swatch => (
                 <button
                   key={swatch.label}
                   type="button"
                   disabled={isReadOnly}
                   onClick={() => onUpdateEdge?.({ ...selectedEdge, color: swatch.color })}
-                  className="w-6 h-6 rounded-full border border-slate-500/40 hover:scale-125 transition-transform cursor-pointer relative shadow-xs"
+                  className="w-6 h-6 rounded-full border border-slate-500/40 hover:scale-115 transition-transform cursor-pointer relative shadow-xs"
                   style={{ backgroundColor: swatch.color }}
                   title={swatch.label}
                 >
-                  {(selectedEdge.color || '#94a3b8') === swatch.color && (
-                    <Check className="w-3.5 h-3.5 text-black absolute inset-0 m-auto" />
+                  {(selectedEdge.color || (themeDef.isDark ? '#cbd5e1' : '#1e293b')) === swatch.color && (
+                    <Check
+                      className={`w-3.5 h-3.5 absolute inset-0 m-auto ${
+                        swatch.color === '#1e293b' || swatch.color === '#6366f1' ? 'text-white' : 'text-black'
+                      }`}
+                    />
                   )}
                 </button>
               ))}
+              <input
+                type="color"
+                disabled={isReadOnly}
+                value={selectedEdge.color || (themeDef.isDark ? '#cbd5e1' : '#1e293b')}
+                onChange={e => onUpdateEdge?.({ ...selectedEdge, color: e.target.value })}
+                className="w-6 h-6 rounded cursor-pointer border border-slate-500/40 bg-transparent p-0"
+                title="Custom line color"
+              />
             </div>
           </div>
 
           {/* Label */}
           <div>
             <label className={`text-[10px] uppercase font-mono font-bold block mb-1.5 ${themeDef.textMutedClass}`}>
-              Connector Label (Cardinality / Action)
+              Connector Label (Supports multiple lines)
             </label>
-            <input
-              type="text"
+            <textarea
+              rows={2}
               disabled={isReadOnly}
-              placeholder="e.g. 1..*, has_many, transitions to"
+              placeholder={isSequenceEdge ? 'e.g. show package\nprice' : 'e.g. 1..*, has_many, transitions to'}
               value={selectedEdge.label || ''}
               onChange={e => onUpdateEdge?.({ ...selectedEdge, label: e.target.value })}
-              className={`w-full p-2 rounded-lg border text-xs font-mono focus:outline-none focus:border-blue-500 ${
+              className={`w-full p-2 rounded-lg border text-xs font-mono focus:outline-none focus:border-blue-500 resize-y ${
                 themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
               }`}
             />
@@ -734,15 +917,29 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   onClick={() => {
                     const src = currentPage.nodes.find(n => n.id === selectedEdge.sourceNodeId);
                     const tgt = currentPage.nodes.find(n => n.id === selectedEdge.targetNodeId);
-                    const optimal = src && tgt ? getOptimalAnchors(src, tgt) : null;
-                    onUpdateEdge?.({
-                      ...selectedEdge,
-                      type: defaultRouting,
-                      sourceAnchor: optimal ? optimal.sourceAnchor : selectedEdge.sourceAnchor,
-                      targetAnchor: optimal ? optimal.targetAnchor : selectedEdge.targetAnchor,
-                      midOffset: undefined,
-                      waypoints: undefined,
-                    });
+                    if (src && tgt && (isSequenceVerticalNode(src) || isSequenceVerticalNode(tgt))) {
+                      const worldY = getNodeAnchorCoords(src, selectedEdge.sourceAnchor, tgt).y;
+                      const srcY = clampSequenceYOffset(src, Math.round(worldY - src.y));
+                      const tgtY = clampSequenceYOffset(tgt, Math.round(worldY - tgt.y));
+                      onUpdateEdge?.({
+                        ...selectedEdge,
+                        type: 'straight',
+                        sourceAnchor: isSequenceVerticalNode(src) ? (`seq:${srcY}` as NodeAnchor) : selectedEdge.sourceAnchor,
+                        targetAnchor: isSequenceVerticalNode(tgt) ? (`seq:${tgtY}` as NodeAnchor) : selectedEdge.targetAnchor,
+                        midOffset: undefined,
+                        waypoints: undefined,
+                      });
+                    } else {
+                      const optimal = src && tgt ? getOptimalAnchors(src, tgt) : null;
+                      onUpdateEdge?.({
+                        ...selectedEdge,
+                        type: defaultRouting,
+                        sourceAnchor: optimal ? optimal.sourceAnchor : selectedEdge.sourceAnchor,
+                        targetAnchor: optimal ? optimal.targetAnchor : selectedEdge.targetAnchor,
+                        midOffset: undefined,
+                        waypoints: undefined,
+                      });
+                    }
                   }}
                   className={`py-1.5 px-2 rounded-lg border text-xs font-medium flex items-center justify-center gap-1 cursor-pointer transition-colors ${
                     (selectedEdge.type || 'orthogonal') !== 'orthogonal' ? 'col-span-2' : ''
@@ -1395,15 +1592,28 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 text-xs">
           <div>
             <label className={`text-[10px] uppercase font-mono block mb-1 ${isDark ? 'text-slate-400' : 'text-slate-600 font-semibold'}`}>Node Title / Label</label>
-            <input
-              type="text"
-              disabled={isReadOnly}
-              value={selectedNode.label}
-              onChange={e => onUpdateNode({ ...selectedNode, label: e.target.value })}
-              className={`w-full border rounded p-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:opacity-50 ${
-                isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900 shadow-2xs'
-              }`}
-            />
+            {selectedNode.type === 'uml-sequence-lifeline' ? (
+              <textarea
+                rows={2}
+                disabled={isReadOnly}
+                value={selectedNode.label}
+                onChange={e => onUpdateNode({ ...selectedNode, label: e.target.value })}
+                placeholder={'Participant\nName'}
+                className={`w-full border rounded p-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:opacity-50 resize-y ${
+                  isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900 shadow-2xs'
+                }`}
+              />
+            ) : (
+              <input
+                type="text"
+                disabled={isReadOnly}
+                value={selectedNode.label}
+                onChange={e => onUpdateNode({ ...selectedNode, label: e.target.value })}
+                className={`w-full border rounded p-1.5 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500 disabled:opacity-50 ${
+                  isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900 shadow-2xs'
+                }`}
+              />
+            )}
           </div>
 
           {/* Sticky Note Color Switcher (Change 2: Customizable Note Colors) */}
@@ -2700,6 +2910,408 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   className="w-full bg-slate-950 border border-slate-800 rounded p-1 text-slate-100 font-mono text-xs"
                 />
               </div>
+            </div>
+          )}
+
+          {/* Specialized UML Sequence Lifeline & Activation Bars Configuration */}
+          {selectedNode.type === 'uml-sequence-lifeline' && (
+            <div className="pt-2 border-t border-slate-800 space-y-3">
+              <label className="text-[10px] uppercase font-mono text-emerald-400 font-bold flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5" />
+                UML Sequence Lifeline
+              </label>
+
+              {/* Participant Kind & Stereotype */}
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className="text-[10px] text-slate-400 block mb-1">Participant Role</span>
+                  <select
+                    disabled={isReadOnly}
+                    value={selectedNode.data?.participantKind || 'system'}
+                    onChange={e =>
+                      onUpdateNode({
+                        ...selectedNode,
+                        data: { ...selectedNode.data, participantKind: e.target.value },
+                      })
+                    }
+                    className={`w-full border rounded p-1.5 text-xs font-mono ${
+                      isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+                    }`}
+                  >
+                    <option value="system">System / Object</option>
+                    <option value="actor">Actor / User</option>
+                    <option value="database">Database / Store</option>
+                    <option value="boundary">Boundary</option>
+                    <option value="control">Control</option>
+                    <option value="entity">Entity</option>
+                  </select>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 block mb-1">Stereotype</span>
+                  <input
+                    type="text"
+                    disabled={isReadOnly}
+                    value={selectedNode.data?.stereotype || ''}
+                    onChange={e =>
+                      onUpdateNode({
+                        ...selectedNode,
+                        data: { ...selectedNode.data, stereotype: e.target.value },
+                      })
+                    }
+                    placeholder="e.g. actor, database"
+                    className={`w-full border rounded p-1.5 text-xs font-mono ${
+                      isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              {/* Clean Sequence Presets */}
+              <div>
+                <span className="text-[10px] text-slate-400 block mb-1.5">Lifeline Style Presets</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {[
+                    { name: 'Green (Actor / Primary)', fill: '#ffffff', stroke: '#84cc16', textColor: '#0f172a', lifelineColor: '#84cc16' },
+                    { name: 'Indigo (Service / DB)', fill: '#ffffff', stroke: '#6366f1', textColor: '#0f172a', lifelineColor: '#6366f1' },
+                    { name: 'Teal Dark', fill: '#0f766e', stroke: '#2dd4bf', textColor: '#f0fdfa', lifelineColor: '#2dd4bf' },
+                    { name: 'Header Dark', fill: '#1e293b', stroke: '#64748b', textColor: '#f8fafc', lifelineColor: '#94a3b8' },
+                  ].map(preset => (
+                    <button
+                      key={preset.name}
+                      type="button"
+                      disabled={isReadOnly}
+                      onClick={() =>
+                        onUpdateNode({
+                          ...selectedNode,
+                          style: {
+                            ...selectedNode.style,
+                            fill: preset.fill,
+                            stroke: preset.stroke,
+                            textColor: preset.textColor,
+                          },
+                          data: {
+                            ...selectedNode.data,
+                            lifelineColor: preset.lifelineColor,
+                          },
+                        })
+                      }
+                      className={`px-2 py-1.5 rounded-lg border text-[10px] font-medium text-left flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        isDark
+                          ? 'bg-slate-950 border-slate-800 text-slate-200 hover:border-slate-600'
+                          : 'bg-white border-slate-200 text-slate-800 hover:border-slate-400'
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-sm border shrink-0"
+                        style={{ backgroundColor: preset.fill, borderColor: preset.stroke }}
+                      />
+                      <span className="truncate">{preset.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Dashed Lifeline Line Color */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-slate-400">Dashed Lifeline Color</span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="color"
+                    disabled={isReadOnly}
+                    value={selectedNode.data?.lifelineColor || selectedNode.style.stroke || '#6366f1'}
+                    onChange={e =>
+                      onUpdateNode({
+                        ...selectedNode,
+                        data: { ...selectedNode.data, lifelineColor: e.target.value },
+                      })
+                    }
+                    className="w-6 h-6 rounded border border-slate-700 bg-transparent cursor-pointer p-0"
+                  />
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {selectedNode.data?.lifelineColor || selectedNode.style.stroke || '#6366f1'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Activation Bars Manager */}
+              <div className="space-y-1.5 pt-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase font-mono text-teal-400 font-bold">
+                    Activation Bars ({(selectedNode.data?.activations || []).length})
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isReadOnly}
+                    onClick={() => {
+                      const existing = Array.isArray(selectedNode.data?.activations)
+                        ? selectedNode.data.activations
+                        : [];
+                      const lastEnd = existing.reduce(
+                        (max: number, bar: any) => Math.max(max, Number(bar.endY) || 60),
+                        60
+                      );
+                      const startY = Math.min(Math.max(40, lastEnd + 24), Math.max(80, selectedNode.height - 130));
+                      const endY = Math.min(startY + 90, Math.max(startY + 32, selectedNode.height - 76));
+                      onUpdateNode({
+                        ...selectedNode,
+                        data: {
+                          ...selectedNode.data,
+                          activations: [
+                            ...existing,
+                            {
+                              id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                              startY,
+                              endY,
+                              fill: '#99f6e4',
+                              stroke: '#64748b',
+                            },
+                          ],
+                        },
+                      });
+                    }}
+                    className="px-2 py-0.5 bg-teal-600/20 hover:bg-teal-600/30 text-teal-300 border border-teal-500/30 rounded text-[10px] font-mono cursor-pointer"
+                  >
+                    + Add Bar
+                  </button>
+                </div>
+
+                {(selectedNode.data?.activations || []).length === 0 ? (
+                  <div className="text-[10px] text-slate-500 italic p-1">
+                    No activation bars yet. Click "+ Add Bar" or hover the lifeline header.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
+                    {(selectedNode.data?.activations || []).map((bar: any, idx: number) => (
+                      <div
+                        key={bar.id || idx}
+                        className={`p-2 rounded-lg border space-y-1.5 ${
+                          isDark ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-mono font-bold text-slate-400">
+                            Bar #{idx + 1}
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {[
+                              { label: 'Mint Teal', fill: '#99f6e4' },
+                              { label: 'White', fill: '#ffffff' },
+                              { label: 'Sky', fill: '#bae6fd' },
+                              { label: 'Amber', fill: '#fde68a' },
+                              { label: 'Slate', fill: '#e2e8f0' },
+                            ].map(swatch => (
+                              <button
+                                key={swatch.label}
+                                type="button"
+                                disabled={isReadOnly}
+                                onClick={() => {
+                                  const next = [...(selectedNode.data?.activations || [])];
+                                  next[idx] = { ...next[idx], fill: swatch.fill };
+                                  onUpdateNode({
+                                    ...selectedNode,
+                                    data: { ...selectedNode.data, activations: next },
+                                  });
+                                }}
+                                className={`w-3.5 h-3.5 rounded-xs border cursor-pointer ${
+                                  (bar.fill || '#99f6e4') === swatch.fill
+                                    ? 'border-blue-500 ring-1 ring-blue-400'
+                                    : 'border-slate-500/50'
+                                }`}
+                                style={{ backgroundColor: swatch.fill }}
+                                title={swatch.label}
+                              />
+                            ))}
+                            <button
+                              type="button"
+                              disabled={isReadOnly}
+                              onClick={() => {
+                                const next = (selectedNode.data?.activations || []).filter(
+                                  (_: any, i: number) => i !== idx
+                                );
+                                onUpdateNode({
+                                  ...selectedNode,
+                                  data: { ...selectedNode.data, activations: next },
+                                });
+                              }}
+                              className="ml-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                              title="Delete activation bar"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <label className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-400">
+                            <span>Start</span>
+                            <input
+                              type="number"
+                              disabled={isReadOnly}
+                              value={Math.round(bar.startY ?? 40)}
+                              onChange={e => {
+                                const val = Math.max(12, parseInt(e.target.value || '12', 10) || 12);
+                                const next = [...(selectedNode.data?.activations || [])];
+                                next[idx] = {
+                                  ...next[idx],
+                                  startY: val,
+                                  endY: Math.max(val + 24, Number(next[idx].endY) || val + 60),
+                                };
+                                onUpdateNode({
+                                  ...selectedNode,
+                                  data: { ...selectedNode.data, activations: next },
+                                });
+                              }}
+                              className={`w-16 px-1.5 py-0.5 rounded border text-right ${
+                                isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+                              }`}
+                            />
+                          </label>
+                          <label className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-400">
+                            <span>End</span>
+                            <input
+                              type="number"
+                              disabled={isReadOnly}
+                              value={Math.round(bar.endY ?? 140)}
+                              onChange={e => {
+                                const minEnd = (Number(bar.startY) || 12) + 24;
+                                const val = Math.max(minEnd, parseInt(e.target.value || String(minEnd), 10) || minEnd);
+                                const next = [...(selectedNode.data?.activations || [])];
+                                next[idx] = { ...next[idx], endY: val };
+                                onUpdateNode({
+                                  ...selectedNode,
+                                  data: { ...selectedNode.data, activations: next },
+                                });
+                              }}
+                              className={`w-16 px-1.5 py-0.5 rounded border text-right ${
+                                isDark ? 'bg-slate-900 border-slate-700 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+                              }`}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Specialized UML Sequence Combined Fragment Configuration */}
+          {selectedNode.type === 'uml-sequence-fragment' && (
+            <div className="pt-2 border-t border-slate-800 space-y-2.5">
+              <label className="text-[10px] uppercase font-mono text-sky-400 font-bold flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5" />
+                Combined Fragment Frame
+              </label>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <span className="text-[10px] text-slate-400 block mb-1">Operator</span>
+                  <select
+                    disabled={isReadOnly}
+                    value={selectedNode.data?.operator || 'alt'}
+                    onChange={e =>
+                      onUpdateNode({
+                        ...selectedNode,
+                        label: e.target.value,
+                        data: { ...selectedNode.data, operator: e.target.value },
+                      })
+                    }
+                    className={`w-full border rounded p-1.5 text-xs font-mono ${
+                      isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+                    }`}
+                  >
+                    <option value="alt">alt (Alternatives)</option>
+                    <option value="opt">opt (Optional)</option>
+                    <option value="loop">loop (Iteration)</option>
+                    <option value="par">par (Parallel)</option>
+                    <option value="break">break (Interrupt)</option>
+                    <option value="critical">critical (Atomic)</option>
+                    <option value="ref">ref (Reference)</option>
+                  </select>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 block mb-1">Guard [Condition]</span>
+                  <input
+                    type="text"
+                    disabled={isReadOnly}
+                    value={selectedNode.data?.guard || ''}
+                    onChange={e =>
+                      onUpdateNode({
+                        ...selectedNode,
+                        data: { ...selectedNode.data, guard: e.target.value },
+                      })
+                    }
+                    placeholder="e.g. valid payment"
+                    className={`w-full border rounded p-1.5 text-xs font-mono ${
+                      isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+                    }`}
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  disabled={isReadOnly}
+                  checked={Boolean(selectedNode.data?.hasElse)}
+                  onChange={e =>
+                    onUpdateNode({
+                      ...selectedNode,
+                      data: {
+                        ...selectedNode.data,
+                        hasElse: e.target.checked,
+                        elseGuard: selectedNode.data?.elseGuard || 'else',
+                        elseRatio: selectedNode.data?.elseRatio ?? 0.55,
+                      },
+                    })
+                  }
+                  className="rounded text-sky-500 focus:ring-0"
+                />
+                <span className="text-xs text-slate-300">Include [else] operand divider</span>
+              </label>
+
+              {selectedNode.data?.hasElse && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-[10px] text-slate-400 block mb-1">Else Guard</span>
+                    <input
+                      type="text"
+                      disabled={isReadOnly}
+                      value={selectedNode.data?.elseGuard || 'else'}
+                      onChange={e =>
+                        onUpdateNode({
+                          ...selectedNode,
+                          data: { ...selectedNode.data, elseGuard: e.target.value },
+                        })
+                      }
+                      className={`w-full border rounded p-1.5 text-xs font-mono ${
+                        isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-slate-300 text-slate-900'
+                      }`}
+                    />
+                  </div>
+                  <div>
+                    <span className="text-[10px] text-slate-400 block mb-1">
+                      Divider ({Math.round((selectedNode.data?.elseRatio ?? 0.55) * 100)}%)
+                    </span>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={0.85}
+                      step={0.05}
+                      disabled={isReadOnly}
+                      value={selectedNode.data?.elseRatio ?? 0.55}
+                      onChange={e =>
+                        onUpdateNode({
+                          ...selectedNode,
+                          data: { ...selectedNode.data, elseRatio: parseFloat(e.target.value) },
+                        })
+                      }
+                      className="w-full mt-2 h-1.5 rounded-lg appearance-none cursor-pointer accent-sky-500 bg-slate-800"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

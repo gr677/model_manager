@@ -30,6 +30,7 @@ import {
   Sparkles,
   Workflow,
   Layers,
+  ArrowLeftRight,
 } from 'lucide-react';
 
 import { ContextMenu, ContextMenuPosition } from './ContextMenu';
@@ -42,6 +43,9 @@ import {
   getClosestAnchor,
   getAnchorLabel,
   NODE_ANCHOR_DEFINITIONS,
+  isSequenceVerticalNode,
+  parseSequenceAnchor,
+  clampSequenceYOffset,
 } from '../../utils/diagramAnchors';
 import {
   buildOrthogonalVertices,
@@ -401,6 +405,36 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
     onUpdateNodes(updated);
   };
 
+  const handleQuickAddActivation = (nodeId: string) => {
+    const updated = nodes.map(n => {
+      if (n.id !== nodeId || n.type !== 'uml-sequence-lifeline') return n;
+      const existing = Array.isArray(n.data?.activations) ? n.data.activations : [];
+      const lastEnd = existing.reduce(
+        (max: number, bar: any) => Math.max(max, Number(bar.endY) || 60),
+        60
+      );
+      const startY = Math.min(Math.max(40, lastEnd + 24), Math.max(80, n.height - 130));
+      const endY = Math.min(startY + 90, Math.max(startY + 32, n.height - 76));
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          activations: [
+            ...existing,
+            {
+              id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              startY,
+              endY,
+              fill: '#99f6e4',
+              stroke: '#64748b',
+            },
+          ],
+        },
+      };
+    });
+    onUpdateNodes(updated);
+  };
+
   const handleChangeColor = (nodeId: string, fill: string, stroke: string) => {
     const targets = effectiveSelectedNodeIds.includes(nodeId)
       ? effectiveSelectedNodeIds
@@ -415,6 +449,14 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
           fill,
           stroke,
         },
+        ...(n.type === 'uml-sequence-lifeline'
+          ? {
+              data: {
+                ...n.data,
+                lifelineColor: stroke,
+              },
+            }
+          : {}),
       };
     });
     onUpdateNodes(updated);
@@ -422,8 +464,40 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
 
   // Direct edge connection helper
   const handleConnectDirect = (sourceNodeId: string, targetNodeId: string) => {
-    if (sourceNodeId === targetNodeId) return;
+    const srcNode = nodes.find(n => n.id === sourceNodeId);
+    const tgtNode = nodes.find(n => n.id === targetNodeId);
+    const isSeq = isSequenceVerticalNode(srcNode) || isSequenceVerticalNode(tgtNode);
+    if (sourceNodeId === targetNodeId && !isSeq) return;
     const defaultRouting = getDefaultConnectorStyleForDiagram(diagramType);
+    if (isSeq && srcNode && tgtNode) {
+      const existingOnSrc = edges.filter(
+        e => e.sourceNodeId === sourceNodeId || e.targetNodeId === sourceNodeId
+      );
+      let nextY = 84;
+      existingOnSrc.forEach(e => {
+        const a = e.sourceNodeId === sourceNodeId ? e.sourceAnchor : e.targetAnchor;
+        const parsed = parseSequenceAnchor(a);
+        if (parsed) nextY = Math.max(nextY, parsed.yOffset + 48);
+      });
+      const clampedSrcY = Math.round(clampSequenceYOffset(srcNode, nextY));
+      const clampedTgtY =
+        sourceNodeId === targetNodeId
+          ? Math.round(clampSequenceYOffset(tgtNode, clampedSrcY + 42))
+          : Math.round(clampSequenceYOffset(tgtNode, srcNode.y + clampedSrcY - tgtNode.y));
+      const newEdge: DiagramEdge = {
+        id: `edge-${Date.now()}`,
+        sourceNodeId,
+        targetNodeId,
+        sourceAnchor: `seq:${clampedSrcY}`,
+        targetAnchor: `seq:${clampedTgtY}`,
+        type: 'straight',
+        lineStyle: 'solid',
+        markerStart: 'none',
+        markerEnd: 'open-arrow',
+      };
+      onAddEdge(newEdge);
+      return;
+    }
     const newEdge: DiagramEdge = {
       id: `edge-${Date.now()}`,
       sourceNodeId,
@@ -433,7 +507,7 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
       type: defaultRouting,
       lineStyle: 'solid',
       markerStart: 'none',
-      markerEnd: diagramType === 'mindmap' ? 'none' : 'arrow',
+      markerEnd: diagramType === 'mindmap' ? 'none' : diagramType === 'uml-sequence' ? 'open-arrow' : 'arrow',
     };
     onAddEdge(newEdge);
   };
@@ -645,15 +719,32 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
     if (!targetEdge) return;
     const src = nodes.find(n => n.id === targetEdge.sourceNodeId);
     const tgt = nodes.find(n => n.id === targetEdge.targetNodeId);
-    const optimal = src && tgt ? getOptimalAnchors(src, tgt) : null;
-    onUpdateEdge({
-      ...targetEdge,
-      type: defaultConnectorStyle,
-      sourceAnchor: optimal ? optimal.sourceAnchor : targetEdge.sourceAnchor,
-      targetAnchor: optimal ? optimal.targetAnchor : targetEdge.targetAnchor,
-      midOffset: undefined,
-      waypoints: undefined,
-    });
+    const isSeq =
+      (src && isSequenceVerticalNode(src)) || (tgt && isSequenceVerticalNode(tgt));
+
+    if (isSeq && src && tgt) {
+      const worldY = getNodeAnchorCoords(src, targetEdge.sourceAnchor, tgt).y;
+      const srcY = clampSequenceYOffset(src, Math.round(worldY - src.y));
+      const tgtY = clampSequenceYOffset(tgt, Math.round(worldY - tgt.y));
+      onUpdateEdge({
+        ...targetEdge,
+        type: 'straight',
+        sourceAnchor: isSequenceVerticalNode(src) ? (`seq:${srcY}` as NodeAnchor) : targetEdge.sourceAnchor,
+        targetAnchor: isSequenceVerticalNode(tgt) ? (`seq:${tgtY}` as NodeAnchor) : targetEdge.targetAnchor,
+        midOffset: undefined,
+        waypoints: undefined,
+      });
+    } else {
+      const optimal = src && tgt ? getOptimalAnchors(src, tgt) : null;
+      onUpdateEdge({
+        ...targetEdge,
+        type: defaultConnectorStyle,
+        sourceAnchor: optimal ? optimal.sourceAnchor : targetEdge.sourceAnchor,
+        targetAnchor: optimal ? optimal.targetAnchor : targetEdge.targetAnchor,
+        midOffset: undefined,
+        waypoints: undefined,
+      });
+    }
     setEditingWaypoints(null);
     setTempWaypoints(null);
   };
@@ -664,8 +755,17 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
 
     // If currently in connecting mode, click target node completes wire
     if (connectingFrom && !isReadOnly) {
-      if (connectingFrom.nodeId !== nodeId) {
-        handleConnectDirect(connectingFrom.nodeId, nodeId);
+      const srcNode = nodes.find(n => n.id === connectingFrom.nodeId);
+      const tgtNode = nodes.find(n => n.id === nodeId);
+      if (connectingFrom.nodeId !== nodeId || isSequenceVerticalNode(tgtNode)) {
+        if ((isSequenceVerticalNode(srcNode) || isSequenceVerticalNode(tgtNode)) && tgtNode && srcNode) {
+          const srcY = getNodeAnchorCoords(srcNode, connectingFrom.anchor).y;
+          const clickCoords = screenToCanvasCoords(e.clientX, e.clientY);
+          const closestAnchor = getClosestAnchor(tgtNode, clickCoords.x, clickCoords.y, srcY);
+          handleCompleteConnection(nodeId, closestAnchor);
+        } else {
+          handleConnectDirect(connectingFrom.nodeId, nodeId);
+        }
       }
       setConnectingFrom(null);
       return;
@@ -675,7 +775,15 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
     if (reconnectingEdge && !isReadOnly) {
       const targetNode = nodes.find(n => n.id === nodeId);
       if (targetNode) {
-        const closestAnchor = getClosestAnchor(targetNode, currentMousePos.x, currentMousePos.y);
+        const edgeObj = edges.find(ed => ed.id === reconnectingEdge.edgeId);
+        const oppNode = edgeObj
+          ? nodes.find(n => n.id === (reconnectingEdge.endpoint === 'source' ? edgeObj.targetNodeId : edgeObj.sourceNodeId))
+          : undefined;
+        const oppAnchor = edgeObj
+          ? (reconnectingEdge.endpoint === 'source' ? edgeObj.targetAnchor : edgeObj.sourceAnchor)
+          : undefined;
+        const oppY = oppNode && oppAnchor ? getNodeAnchorCoords(oppNode, oppAnchor).y : undefined;
+        const closestAnchor = getClosestAnchor(targetNode, currentMousePos.x, currentMousePos.y, oppY);
         handleCompleteConnection(nodeId, closestAnchor);
       }
       return;
@@ -859,8 +967,19 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
         let newWidth = resizing.initialWidth;
         let newHeight = resizing.initialHeight;
 
-        const minWidth = 40;
-        const minHeight = 35;
+        const resizingTargetNode = nodes.find(n => n.id === resizing.nodeId);
+        const minWidth =
+          resizingTargetNode?.type === 'uml-sequence-activation'
+            ? 12
+            : resizingTargetNode?.type === 'uml-sequence-lifeline'
+            ? 84
+            : 40;
+        const minHeight =
+          resizingTargetNode?.type === 'uml-sequence-activation'
+            ? 24
+            : resizingTargetNode?.type === 'uml-sequence-lifeline'
+            ? 140
+            : 35;
 
         switch (resizing.direction) {
           case 'se':
@@ -1019,6 +1138,18 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
       // Handle releasing a reconnecting edge endpoint anywhere on window
       if (reconnectingEdge && !isReadOnly && onUpdateEdge) {
         const dropCoords = screenToCanvasCoords(e.clientX, e.clientY);
+        const edgeObj = edges.find(ed => ed.id === reconnectingEdge.edgeId);
+        const oppNode = edgeObj
+          ? nodes.find(n => n.id === (reconnectingEdge.endpoint === 'source' ? edgeObj.targetNodeId : edgeObj.sourceNodeId))
+          : undefined;
+        const oppAnchor = edgeObj
+          ? (reconnectingEdge.endpoint === 'source' ? edgeObj.targetAnchor : edgeObj.sourceAnchor)
+          : undefined;
+        const preferY =
+          oppNode && oppAnchor && isSequenceVerticalNode(oppNode)
+            ? getNodeAnchorCoords(oppNode, oppAnchor).y
+            : undefined;
+
         let targetNodeId: string | null = null;
         let targetAnchor: NodeAnchor | null = null;
 
@@ -1035,6 +1166,16 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
               break;
             }
           }
+          const seqRailNodeEl = el.closest('[data-node-id]');
+          if (seqRailNodeEl && !targetNodeId) {
+            const rawId = seqRailNodeEl.getAttribute('data-node-id');
+            const matchedNode = rawId ? nodes.find(n => n.id === rawId) : undefined;
+            if (matchedNode && isSequenceVerticalNode(matchedNode)) {
+              targetNodeId = matchedNode.id;
+              targetAnchor = getClosestAnchor(matchedNode, dropCoords.x, dropCoords.y, preferY);
+              break;
+            }
+          }
           const nodeEl = el.closest('[id^="node-"]');
           if (nodeEl && !targetNodeId) {
             const rawId = nodeEl.getAttribute('data-node-id') || nodeEl.id.replace(/^node-/, '');
@@ -1042,17 +1183,29 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
               const matchedNode = nodes.find(n => n.id === rawId);
               if (matchedNode) {
                 targetNodeId = rawId;
-                targetAnchor = getClosestAnchor(matchedNode, dropCoords.x, dropCoords.y);
+                targetAnchor = getClosestAnchor(matchedNode, dropCoords.x, dropCoords.y, preferY);
                 break;
               }
             }
           }
         }
 
-        // 2. Geometric snap fallback: find closest anchor within 45px across all nodes
+        // 2. Geometric snap fallback: find closest sequence lifeline rail OR perimeter anchor within 45px
         if (!targetNodeId || !targetAnchor) {
           let closestDist = Infinity;
           for (const n of nodes) {
+            if (isSequenceVerticalNode(n)) {
+              const cx = n.x + n.width * 0.5;
+              const dx = Math.abs(dropCoords.x - cx);
+              if (dx < 42 && dropCoords.y >= n.y + 20 && dropCoords.y <= n.y + n.height + 10) {
+                if (dx < closestDist) {
+                  closestDist = dx;
+                  targetNodeId = n.id;
+                  targetAnchor = getClosestAnchor(n, dropCoords.x, dropCoords.y, preferY);
+                }
+              }
+              continue;
+            }
             for (const def of NODE_ANCHOR_DEFINITIONS) {
               const anchorCoord = getNodeAnchorCoords(n, def.id);
               const dist = Math.hypot(anchorCoord.x - dropCoords.x, anchorCoord.y - dropCoords.y);
@@ -1076,7 +1229,7 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
           );
           if (containingNode) {
             targetNodeId = containingNode.id;
-            targetAnchor = getClosestAnchor(containingNode, dropCoords.x, dropCoords.y);
+            targetAnchor = getClosestAnchor(containingNode, dropCoords.x, dropCoords.y, preferY);
           }
         }
 
@@ -1168,21 +1321,43 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
       targetNodeId: string,
       targetAnchor: NodeAnchor
     ) => {
+      const srcNode = nodes.find(n => n.id === sourceNodeId);
+      const tgtNode = nodes.find(n => n.id === targetNodeId);
+      const isSeqEdge =
+        diagramType === 'uml-sequence' ||
+        isSequenceVerticalNode(srcNode) ||
+        isSequenceVerticalNode(tgtNode);
+
+      let finalTargetAnchor = targetAnchor;
+      if (sourceNodeId === targetNodeId && isSequenceVerticalNode(srcNode) && srcNode) {
+        const sParsed = parseSequenceAnchor(sourceAnchor);
+        const tParsed = parseSequenceAnchor(targetAnchor);
+        if (sParsed && tParsed && Math.abs(tParsed.yOffset - sParsed.yOffset) < 20) {
+          const fallbackY = clampSequenceYOffset(srcNode, sParsed.yOffset + 42);
+          finalTargetAnchor = `seq:${Math.round(fallbackY)}`;
+        }
+      }
+
       const defaultRouting = getDefaultConnectorStyleForDiagram(diagramType);
       const newEdge: DiagramEdge = {
         id: `edge-${Date.now()}`,
         sourceNodeId,
         targetNodeId,
         sourceAnchor,
-        targetAnchor,
-        type: defaultRouting,
+        targetAnchor: finalTargetAnchor,
+        type: isSeqEdge ? 'straight' : defaultRouting,
         lineStyle: 'solid',
         markerStart: 'none',
-        markerEnd: diagramType === 'mindmap' ? 'none' : 'arrow',
+        markerEnd:
+          diagramType === 'mindmap'
+            ? 'none'
+            : isSeqEdge
+            ? 'open-arrow'
+            : 'arrow',
       };
       onAddEdge(newEdge);
     },
-    [diagramType, onAddEdge]
+    [diagramType, nodes, onAddEdge]
   );
 
   // Directly complete connection or endpoint reconnection to a specific anchor on target node (Change 1)
@@ -1211,22 +1386,28 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
       }
 
       // 2. Completing brand new connection
-      if (connectingFrom && targetNodeId !== connectingFrom.nodeId) {
-        createEdge(connectingFrom.nodeId, connectingFrom.anchor, targetNodeId, targetAnchor);
-        setConnectingFrom(null);
+      if (connectingFrom) {
+        const tgtNode = nodes.find(n => n.id === targetNodeId);
+        if (targetNodeId !== connectingFrom.nodeId || isSequenceVerticalNode(tgtNode)) {
+          createEdge(connectingFrom.nodeId, connectingFrom.anchor, targetNodeId, targetAnchor);
+          setConnectingFrom(null);
+        }
       }
     },
-    [reconnectingEdge, connectingFrom, edges, onUpdateEdge, createEdge]
+    [reconnectingEdge, connectingFrom, edges, nodes, onUpdateEdge, createEdge]
   );
 
   // Local mouse up on canvas
   const handleMouseUp = (e: React.MouseEvent) => {
     if (connectingFrom && !isReadOnly) {
+      const srcNode = nodes.find(n => n.id === connectingFrom.nodeId);
+      const srcAnchorY = srcNode ? getNodeAnchorCoords(srcNode, connectingFrom.anchor).y : undefined;
       const anchorElement = (e.target as HTMLElement).closest('[data-anchor-id]');
       if (anchorElement) {
         const targetAnchor = anchorElement.getAttribute('data-anchor-id') as NodeAnchor;
         const targetNodeId = anchorElement.getAttribute('data-node-id');
-        if (targetNodeId && targetNodeId !== connectingFrom.nodeId) {
+        const tgtNode = targetNodeId ? nodes.find(n => n.id === targetNodeId) : undefined;
+        if (targetNodeId && (targetNodeId !== connectingFrom.nodeId || isSequenceVerticalNode(tgtNode))) {
           createEdge(connectingFrom.nodeId, connectingFrom.anchor, targetNodeId, targetAnchor);
           setConnectingFrom(null);
           return;
@@ -1236,14 +1417,40 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
       const targetElement = (e.target as HTMLElement).closest('[id^="node-"]');
       if (targetElement) {
         const targetNodeId = targetElement.id.replace('node-', '');
-        if (targetNodeId !== connectingFrom.nodeId) {
-          const targetNode = nodes.find(n => n.id === targetNodeId);
-          if (targetNode) {
-            const closestAnchor = getClosestAnchor(targetNode, currentMousePos.x, currentMousePos.y);
-            createEdge(connectingFrom.nodeId, connectingFrom.anchor, targetNodeId, closestAnchor);
-          }
+        const targetNode = nodes.find(n => n.id === targetNodeId);
+        if (targetNode && (targetNodeId !== connectingFrom.nodeId || isSequenceVerticalNode(targetNode))) {
+          const closestAnchor = getClosestAnchor(
+            targetNode,
+            currentMousePos.x,
+            currentMousePos.y,
+            srcAnchorY
+          );
+          createEdge(connectingFrom.nodeId, connectingFrom.anchor, targetNodeId, closestAnchor);
+          setConnectingFrom(null);
+          return;
         }
       }
+
+      // Proximity snap to vertical lifeline dashed axis if released near the lifeline center
+      const nearLifeline = nodes.find(n => {
+        if (!isSequenceVerticalNode(n)) return false;
+        const cx = n.x + n.width * 0.5;
+        return (
+          Math.abs(currentMousePos.x - cx) <= 40 &&
+          currentMousePos.y >= n.y &&
+          currentMousePos.y <= n.y + n.height + 10
+        );
+      });
+      if (nearLifeline && (nearLifeline.id !== connectingFrom.nodeId || isSequenceVerticalNode(nearLifeline))) {
+        const closestAnchor = getClosestAnchor(
+          nearLifeline,
+          currentMousePos.x,
+          currentMousePos.y,
+          srcAnchorY
+        );
+        createEdge(connectingFrom.nodeId, connectingFrom.anchor, nearLifeline.id, closestAnchor);
+      }
+
       setConnectingFrom(null);
     }
   };
@@ -1354,6 +1561,53 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
   const reconnectingEdgeObj = reconnectingEdge
     ? edges.find(e => e.id === reconnectingEdge.edgeId)
     : null;
+
+  // Source Y coordinate while drawing or reconnecting an edge (used for horizontal UML sequence snapping)
+  const connectingSourceY = React.useMemo(() => {
+    if (connectingFrom) {
+      const src = nodes.find(n => n.id === connectingFrom.nodeId);
+      if (src && isSequenceVerticalNode(src)) {
+        return getNodeAnchorCoords(src, connectingFrom.anchor).y;
+      }
+      return null;
+    }
+    if (reconnectingEdge && reconnectingEdgeObj) {
+      const pinnedNodeId =
+        reconnectingEdge.endpoint === 'source'
+          ? reconnectingEdgeObj.targetNodeId
+          : reconnectingEdgeObj.sourceNodeId;
+      const pinnedAnchor =
+        reconnectingEdge.endpoint === 'source'
+          ? reconnectingEdgeObj.targetAnchor
+          : reconnectingEdgeObj.sourceAnchor;
+      const pinnedNode = nodes.find(n => n.id === pinnedNodeId);
+      if (pinnedNode && isSequenceVerticalNode(pinnedNode)) {
+        return getNodeAnchorCoords(pinnedNode, pinnedAnchor).y;
+      }
+    }
+    return null;
+  }, [connectingFrom, reconnectingEdge, reconnectingEdgeObj, nodes]);
+
+  const isSequenceConnectionActive = React.useMemo(() => {
+    if (diagramType === 'uml-sequence') return true;
+    if (connectingFrom) {
+      const src = nodes.find(n => n.id === connectingFrom.nodeId);
+      return isSequenceVerticalNode(src);
+    }
+    return false;
+  }, [diagramType, connectingFrom, nodes]);
+
+  const isEdgeSequenceLayered = useCallback(
+    (edge: DiagramEdge) => {
+      if (diagramType === 'uml-sequence') return true;
+      const s = nodes.find(n => n.id === edge.sourceNodeId);
+      const t = nodes.find(n => n.id === edge.targetNodeId);
+      return isSequenceVerticalNode(s) || isSequenceVerticalNode(t);
+    },
+    [diagramType, nodes]
+  );
+
+  const selectedEdgeIsSequence = selectedEdge ? isEdgeSequenceLayered(selectedEdge) : false;
 
   return (
     <div
@@ -1591,80 +1845,193 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
             );
           })()}
 
-          {/* Quick ERD Relationship Presets (Change 2) */}
+          {/* Quick Inline Label + Swap Direction */}
           <div className="flex items-center gap-1 pl-1.5 border-l border-slate-700/50">
-            <span className={`text-[10px] font-mono font-semibold uppercase ${themeDef.textMutedClass}`}>
-              ERD:
-            </span>
+            <input
+              type="text"
+              value={(selectedEdge.label || '').replace(/\n/g, '\\n')}
+              onChange={e =>
+                onUpdateEdge?.({ ...selectedEdge, label: e.target.value.replace(/\\n/g, '\n') })
+              }
+              onKeyDown={e => e.stopPropagation()}
+              placeholder="Message label..."
+              className={`w-36 px-2 py-1 rounded-md border text-xs focus:outline-none focus:border-sky-500 ${
+                themeDef.isDark
+                  ? 'bg-slate-950 border-slate-700 text-slate-100 placeholder:text-slate-500'
+                  : 'bg-white border-slate-300 text-slate-900 placeholder:text-slate-400'
+              }`}
+              title="Connector label (use \\n for multi-line)"
+            />
             <button
               type="button"
-              onClick={() => onUpdateEdge?.({
-                ...selectedEdge,
-                markerStart: 'crow-one-only',
-                markerEnd: 'crow-zero-many',
-                label: '1:0..*',
-              })}
-              className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
-                selectedEdge.markerStart === 'crow-one-only' && selectedEdge.markerEnd === 'crow-zero-many'
-                  ? 'bg-sky-600 text-white font-bold'
-                  : themeDef.isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
+              onClick={() =>
+                onUpdateEdge?.({
+                  ...selectedEdge,
+                  sourceNodeId: selectedEdge.targetNodeId,
+                  targetNodeId: selectedEdge.sourceNodeId,
+                  sourceAnchor: selectedEdge.targetAnchor,
+                  targetAnchor: selectedEdge.sourceAnchor,
+                })
+              }
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                themeDef.isDark
+                  ? 'hover:bg-slate-800 text-slate-300 hover:text-sky-300'
+                  : 'hover:bg-slate-100 text-slate-700 hover:text-sky-600'
               }`}
-              title="1..1 to 0..* (One and only one ➔ Zero through many)"
+              title="Swap source and target direction"
             >
-              1:0..*
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateEdge?.({
-                ...selectedEdge,
-                markerStart: 'crow-one-only',
-                markerEnd: 'crow-one-many',
-                label: '1:1..*',
-              })}
-              className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
-                selectedEdge.markerStart === 'crow-one-only' && selectedEdge.markerEnd === 'crow-one-many'
-                  ? 'bg-sky-600 text-white font-bold'
-                  : themeDef.isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
-              }`}
-              title="1..1 to 1..* (One and only one ➔ One through many)"
-            >
-              1:1..*
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateEdge?.({
-                ...selectedEdge,
-                markerStart: 'crow-one-only',
-                markerEnd: 'crow-one-only',
-                label: '1:1',
-              })}
-              className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
-                selectedEdge.markerStart === 'crow-one-only' && selectedEdge.markerEnd === 'crow-one-only'
-                  ? 'bg-sky-600 text-white font-bold'
-                  : themeDef.isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
-              }`}
-              title="1..1 to 1..1 (One and only one ➔ One and only one)"
-            >
-              1:1
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateEdge?.({
-                ...selectedEdge,
-                markerStart: 'crow-one-only',
-                markerEnd: 'crow-zero-one',
-                label: '1:0..1',
-              })}
-              className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
-                selectedEdge.markerStart === 'crow-one-only' && selectedEdge.markerEnd === 'crow-zero-one'
-                  ? 'bg-sky-600 text-white font-bold'
-                  : themeDef.isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
-              }`}
-              title="1..1 to 0..1 (One and only one ➔ Zero or one)"
-            >
-              1:0..1
+              <ArrowLeftRight className="w-3.5 h-3.5" />
             </button>
           </div>
+
+          {/* Context-aware Quick Presets: UML Sequence vs ERD */}
+          {selectedEdgeIsSequence ? (
+            <div className="flex items-center gap-1 pl-1.5 border-l border-slate-700/50">
+              <span className={`text-[10px] font-mono font-semibold uppercase ${themeDef.textMutedClass}`}>
+                Seq:
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateEdge?.({
+                    ...selectedEdge,
+                    lineStyle: 'solid',
+                    markerStart: 'none',
+                    markerEnd: 'open-arrow',
+                    color: undefined,
+                  })
+                }
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                  selectedEdge.lineStyle !== 'dashed' && selectedEdge.markerEnd === 'open-arrow'
+                    ? 'bg-sky-600 text-white font-bold'
+                    : themeDef.isDark
+                    ? 'hover:bg-slate-800 text-slate-300'
+                    : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title="Solid call with open chevron arrow (→)"
+              >
+                Call &gt;
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateEdge?.({
+                    ...selectedEdge,
+                    lineStyle: 'solid',
+                    markerStart: 'none',
+                    markerEnd: 'arrow',
+                    color: undefined,
+                  })
+                }
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                  selectedEdge.lineStyle !== 'dashed' && selectedEdge.markerEnd === 'arrow'
+                    ? 'bg-sky-600 text-white font-bold'
+                    : themeDef.isDark
+                    ? 'hover:bg-slate-800 text-slate-300'
+                    : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title="Synchronous call with filled arrowhead (▶)"
+              >
+                Sync ▶
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateEdge?.({
+                    ...selectedEdge,
+                    lineStyle: 'dashed',
+                    markerStart: 'none',
+                    markerEnd: 'open-arrow',
+                    color: '#0ea5e9',
+                  })
+                }
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                  selectedEdge.lineStyle === 'dashed' && selectedEdge.markerEnd === 'open-arrow'
+                    ? 'bg-sky-600 text-white font-bold'
+                    : themeDef.isDark
+                    ? 'hover:bg-slate-800 text-sky-300'
+                    : 'hover:bg-sky-50 text-sky-700'
+                }`}
+                title="Dashed blue return / reply message"
+              >
+                Return ⇠
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 pl-1.5 border-l border-slate-700/50">
+              <span className={`text-[10px] font-mono font-semibold uppercase ${themeDef.textMutedClass}`}>
+                ERD:
+              </span>
+              <button
+                type="button"
+                onClick={() => onUpdateEdge?.({
+                  ...selectedEdge,
+                  markerStart: 'crow-one-only',
+                  markerEnd: 'crow-zero-many',
+                  label: '1:0..*',
+                })}
+                className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
+                  selectedEdge.markerStart === 'crow-one-only' && selectedEdge.markerEnd === 'crow-zero-many'
+                    ? 'bg-sky-600 text-white font-bold'
+                    : themeDef.isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title="1..1 to 0..* (One and only one ➔ Zero through many)"
+              >
+                1:0..*
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateEdge?.({
+                  ...selectedEdge,
+                  markerStart: 'crow-one-only',
+                  markerEnd: 'crow-one-many',
+                  label: '1:1..*',
+                })}
+                className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
+                  selectedEdge.markerStart === 'crow-one-only' && selectedEdge.markerEnd === 'crow-one-many'
+                    ? 'bg-sky-600 text-white font-bold'
+                    : themeDef.isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title="1..1 to 1..* (One and only one ➔ One through many)"
+              >
+                1:1..*
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateEdge?.({
+                  ...selectedEdge,
+                  markerStart: 'crow-one-only',
+                  markerEnd: 'crow-one-only',
+                  label: '1:1',
+                })}
+                className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
+                  selectedEdge.markerStart === 'crow-one-only' && selectedEdge.markerEnd === 'crow-one-only'
+                    ? 'bg-sky-600 text-white font-bold'
+                    : themeDef.isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title="1..1 to 1..1 (One and only one ➔ One and only one)"
+              >
+                1:1
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateEdge?.({
+                  ...selectedEdge,
+                  markerStart: 'crow-one-only',
+                  markerEnd: 'crow-zero-one',
+                  label: '1:0..1',
+                })}
+                className={`px-1.5 py-0.5 rounded text-[10px] font-mono transition-colors cursor-pointer ${
+                  selectedEdge.markerStart === 'crow-one-only' && selectedEdge.markerEnd === 'crow-zero-one'
+                    ? 'bg-sky-600 text-white font-bold'
+                    : themeDef.isDark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
+                }`}
+                title="1..1 to 0..1 (One and only one ➔ Zero or one)"
+              >
+                1:0..1
+              </button>
+            </div>
+          )}
 
           <div className={`w-[1px] h-4 mx-0.5 ${themeDef.isDark ? 'bg-slate-700' : 'bg-slate-300'}`} />
 
@@ -1885,8 +2252,9 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
             fill="url(#canvas-dot-grid)"
           />
 
-          {/* Render Edges (Sorted so selected connector is drawn on top of all other connectors) */}
+          {/* Render Non-Sequence Edges Behind HTML Nodes (Sorted so selected connector is on top) */}
           {[...edges]
+            .filter(edge => !isEdgeSequenceLayered(edge))
             .sort((a, b) => {
               if (a.id === selectedEdgeId) return 1;
               if (b.id === selectedEdgeId) return -1;
@@ -1909,6 +2277,9 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
                 edge={edge}
                 sourceNode={source}
                 targetNode={target}
+                diagramType={diagramType}
+                isDark={themeDef.isDark}
+                themeCanvasBg={themeDef.canvasBg}
                 isSelected={selectedEdgeId === edge.id}
                 isDeemphasized={activeFocusNodeId ? !isEdgeConnected : false}
                 onSelect={onSelectEdge}
@@ -1924,8 +2295,8 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
             );
           })}
 
-          {/* Temporary Drawing Line while creating a new connection */}
-          {connectingFrom && (
+          {/* Temporary Drawing Line while creating a new non-sequence connection */}
+          {connectingFrom && !isSequenceConnectionActive && (
             <line
               x1={(() => {
                 const src = nodes.find(n => n.id === connectingFrom.nodeId);
@@ -1999,6 +2370,8 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
               }}
               isConnectingActive={!!connectingFrom || isReconnectingThisEdge}
               connectingSourceNodeId={connectingFrom?.nodeId || reconnectingPinnedNodeId || null}
+              connectingSourceY={connectingSourceY}
+              zoom={zoom}
               onCompleteConnection={handleCompleteConnection}
               onOpenDoc={onOpenDoc}
               onUpdateLabel={onUpdateNodeLabel}
@@ -2044,6 +2417,99 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
           })}
       </div>
 
+      {/* Sequence Message Overlay Layer (z-25: above dashed lifelines & activation bars) */}
+      {(edges.some(isEdgeSequenceLayered) || (connectingFrom && isSequenceConnectionActive)) && (
+        <svg
+          className="absolute inset-0 w-full h-full pointer-events-none select-none overflow-visible z-25"
+          style={{ width: '100%', height: '100%' }}
+        >
+          <g
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transformOrigin: '0 0',
+            }}
+            className="pointer-events-none"
+          >
+            {[...edges]
+              .filter(edge => isEdgeSequenceLayered(edge))
+              .sort((a, b) => {
+                if (a.id === selectedEdgeId) return 1;
+                if (b.id === selectedEdgeId) return -1;
+                return 0;
+              })
+              .map(edge => {
+                const source = nodes.find(n => n.id === edge.sourceNodeId);
+                const target = nodes.find(n => n.id === edge.targetNodeId);
+                const isEdgeConnected = activeFocusNodeId
+                  ? (edge.sourceNodeId === activeFocusNodeId || edge.targetNodeId === activeFocusNodeId)
+                  : true;
+                const isReconnectingThis = reconnectingEdge?.edgeId === edge.id;
+                const tempStart =
+                  isReconnectingThis && reconnectingEdge.endpoint === 'source' ? currentMousePos : null;
+                const tempEnd =
+                  isReconnectingThis && reconnectingEdge.endpoint === 'target' ? currentMousePos : null;
+
+                return (
+                  <EdgeRenderer
+                    key={edge.id}
+                    edge={edge}
+                    sourceNode={source}
+                    targetNode={target}
+                    diagramType={diagramType}
+                    isDark={themeDef.isDark}
+                    themeCanvasBg={themeDef.canvasBg}
+                    isSelected={selectedEdgeId === edge.id}
+                    isDeemphasized={activeFocusNodeId ? !isEdgeConnected : false}
+                    onSelect={onSelectEdge}
+                    onContextMenu={handleEdgeContextMenu}
+                    onStartReconnectEdge={handleStartReconnectEdge}
+                    onStartMoveWaypointSegment={handleStartMoveWaypointSegment}
+                    onStartSplitSegment={handleStartSplitSegment}
+                    onResetRouting={handleResetEdgeRouting}
+                    temporaryStart={tempStart}
+                    temporaryEnd={tempEnd}
+                    temporaryWaypoints={editingWaypoints?.edgeId === edge.id ? tempWaypoints : undefined}
+                  />
+                );
+              })}
+
+            {/* Live Horizontal-Snapping Sequence Preview Wire */}
+            {connectingFrom && isSequenceConnectionActive && (() => {
+              const src = nodes.find(n => n.id === connectingFrom.nodeId);
+              if (!src) return null;
+              const startPt = getNodeAnchorCoords(src, connectingFrom.anchor, currentMousePos);
+              const isSnappedHoriz = Math.abs(currentMousePos.y - startPt.y) <= 16;
+              const endY = isSnappedHoriz ? startPt.y : currentMousePos.y;
+              return (
+                <g className="pointer-events-none">
+                  {isSnappedHoriz && (
+                    <line
+                      x1={startPt.x - 400}
+                      y1={startPt.y}
+                      x2={currentMousePos.x + 400}
+                      y2={startPt.y}
+                      stroke="#10b981"
+                      strokeWidth="1"
+                      strokeDasharray="3 4"
+                      strokeOpacity={0.55}
+                    />
+                  )}
+                  <line
+                    x1={startPt.x}
+                    y1={startPt.y}
+                    x2={currentMousePos.x}
+                    y2={endY}
+                    stroke={isSnappedHoriz ? '#10b981' : '#38bdf8'}
+                    strokeWidth="2.2"
+                    strokeDasharray="5 4"
+                  />
+                </g>
+              );
+            })()}
+          </g>
+        </svg>
+      )}
+
       {/* Foreground SVG Layer for Selected Connector & Endpoint Drag Handles (Change 1)
           Brings the selected connector and its endpoint drag handles to the front above all
           nodes and other connectors (z-30) so users can grab and move connector ends without
@@ -2066,8 +2532,14 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
               const source = nodes.find(n => n.id === edgeToRender.sourceNodeId);
               const target = nodes.find(n => n.id === edgeToRender.targetNodeId);
               const isReconnectingThis = reconnectingEdge?.edgeId === edgeToRender.id;
-              const tempStart = isReconnectingThis && reconnectingEdge.endpoint === 'source' ? currentMousePos : null;
-              const tempEnd = isReconnectingThis && reconnectingEdge.endpoint === 'target' ? currentMousePos : null;
+              const snappedMousePos =
+                isReconnectingThis &&
+                connectingSourceY !== null &&
+                Math.abs(currentMousePos.y - connectingSourceY) <= 16
+                  ? { x: currentMousePos.x, y: connectingSourceY }
+                  : currentMousePos;
+              const tempStart = isReconnectingThis && reconnectingEdge.endpoint === 'source' ? snappedMousePos : null;
+              const tempEnd = isReconnectingThis && reconnectingEdge.endpoint === 'target' ? snappedMousePos : null;
 
               return (
                 <EdgeRenderer
@@ -2075,6 +2547,9 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
                   edge={edgeToRender}
                   sourceNode={source}
                   targetNode={target}
+                  diagramType={diagramType}
+                  isDark={themeDef.isDark}
+                  themeCanvasBg={themeDef.canvasBg}
                   isSelected={true}
                   isDeemphasized={false}
                   onSelect={onSelectEdge}
@@ -2247,6 +2722,7 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
             onOpenEditModal={node => setEditingNodeForModal(node)}
             onQuickAddColumn={handleQuickAddColumn}
             onQuickAddMethod={handleQuickAddMethod}
+            onQuickAddActivation={handleQuickAddActivation}
             onChangeColor={handleChangeColor}
             onOpenDoc={onOpenDoc}
             onDeleteEdge={edgeId => onDeleteEdge?.(edgeId)}

@@ -27,6 +27,8 @@ export interface EditableSegment {
 
 export function getAnchorDirection(anchor?: NodeAnchor): 'left' | 'right' | 'top' | 'bottom' {
   if (!anchor) return 'right';
+  if (anchor.startsWith('seq-left')) return 'left';
+  if (anchor.startsWith('seq-right') || anchor.startsWith('seq:')) return 'right';
   if (anchor.startsWith('left')) return 'left';
   if (anchor.startsWith('right')) return 'right';
   if (anchor.startsWith('top')) return 'top';

@@ -4,8 +4,13 @@
  */
 
 import React from 'react';
-import { DiagramEdge, DiagramNode } from '../../types/diagram';
-import { getNodeAnchorCoords, isAnchorHorizontal } from '../../utils/diagramAnchors';
+import { DiagramEdge, DiagramNode, DiagramType } from '../../types/diagram';
+import {
+  getNodeAnchorCoords,
+  isAnchorHorizontal,
+  isSequenceVerticalNode,
+  parseSequenceAnchor,
+} from '../../utils/diagramAnchors';
 import {
   buildOrthogonalVertices,
   getEditableSegments,
@@ -18,6 +23,9 @@ interface EdgeRendererProps {
   edge: DiagramEdge;
   sourceNode?: DiagramNode;
   targetNode?: DiagramNode;
+  diagramType?: DiagramType;
+  isDark?: boolean;
+  themeCanvasBg?: string;
   isSelected?: boolean;
   isDeemphasized?: boolean;
   onSelect?: (edgeId: string) => void;
@@ -52,6 +60,9 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
   edge,
   sourceNode,
   targetNode,
+  diagramType,
+  isDark = true,
+  themeCanvasBg,
   isSelected,
   isDeemphasized = false,
   onSelect,
@@ -67,13 +78,34 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
   temporaryMidOffset,
   temporaryWaypoints,
 }) => {
+  const uniquePrefix = React.useId().replace(/[^a-zA-Z0-9_-]/g, '_');
+
   if (!sourceNode || !targetNode) return null;
 
-  const defaultStart = getNodeAnchorCoords(sourceNode, edge.sourceAnchor);
-  const defaultEnd = getNodeAnchorCoords(targetNode, edge.targetAnchor);
+  const isSelfEdge = sourceNode.id === targetNode.id;
+  const isSequenceEdge =
+    diagramType === 'uml-sequence' ||
+    isSequenceVerticalNode(sourceNode) ||
+    isSequenceVerticalNode(targetNode);
+
+  const defaultStart = getNodeAnchorCoords(
+    sourceNode,
+    edge.sourceAnchor,
+    temporaryEnd || targetNode
+  );
+  const defaultEnd = getNodeAnchorCoords(
+    targetNode,
+    edge.targetAnchor,
+    temporaryStart || sourceNode
+  );
 
   const start = temporaryStart || defaultStart;
-  const end = temporaryEnd || defaultEnd;
+  let end = temporaryEnd || defaultEnd;
+
+  // Ensure self-messages on lifelines have clear vertical separation
+  if (isSelfEdge && !temporaryStart && !temporaryEnd && Math.abs(end.y - start.y) < 14) {
+    end = { x: end.x, y: start.y + 40 };
+  }
 
   let pathD = '';
   let midX = (start.x + end.x) / 2;
@@ -82,7 +114,19 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
 
   const edgeType = edge.type || 'orthogonal';
 
-  if (edgeType === 'straight') {
+  if (isSelfEdge) {
+    const loopOffset = edge.midOffset && Math.abs(edge.midOffset) >= 16 ? Math.abs(edge.midOffset) : 46;
+    const loopX = Math.max(start.x, end.x) + loopOffset;
+    const loopPts: Point[] = [
+      start,
+      { x: loopX, y: start.y },
+      { x: loopX, y: end.y },
+      end,
+    ];
+    pathD = verticesToSvgPath(loopPts);
+    midX = loopX;
+    midY = (start.y + end.y) / 2;
+  } else if (edgeType === 'straight') {
     pathD = `M ${start.x} ${start.y} L ${end.x} ${end.y}`;
   } else if (edgeType === 'curved') {
     const dx = end.x - start.x;
@@ -114,11 +158,23 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
         ? temporaryWaypoints
         : edge.waypoints;
 
+    // Resolve directional anchors for seq:<y> so stepped sequence arrows exit/enter cleanly horizontally
+    const parsedSrcSeq = parseSequenceAnchor(edge.sourceAnchor);
+    const parsedTgtSeq = parseSequenceAnchor(edge.targetAnchor);
+    const effectiveSourceAnchor =
+      parsedSrcSeq && parsedSrcSeq.side === 'auto'
+        ? `${end.x >= start.x ? 'seq-right' : 'seq-left'}:${parsedSrcSeq.yOffset}`
+        : edge.sourceAnchor;
+    const effectiveTargetAnchor =
+      parsedTgtSeq && parsedTgtSeq.side === 'auto'
+        ? `${end.x >= start.x ? 'seq-left' : 'seq-right'}:${parsedTgtSeq.yOffset}`
+        : edge.targetAnchor;
+
     orthogonalPoints = buildOrthogonalVertices(
       start,
       end,
-      edge.sourceAnchor,
-      edge.targetAnchor,
+      effectiveSourceAnchor,
+      effectiveTargetAnchor,
       effectiveOffset,
       effectiveWaypoints
     );
@@ -128,8 +184,14 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
     midY = labelPos.y;
   }
 
-  const safeEdgeId = (edge.id || 'edge').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const customArrowMarkerId = edge.color ? `marker-arrow-${safeEdgeId}` : '';
+  const strokeColor =
+    edge.color ||
+    (isSelected ? '#38bdf8' : isDark ? '#cbd5e1' : '#1e293b');
+  const strokeWidth = edge.strokeWidth ?? (isSelected ? 2.4 : 1.75);
+
+  const filledArrowId = `marker-filled-${uniquePrefix}`;
+  const openArrowId = `marker-open-${uniquePrefix}`;
+  const asyncArrowId = `marker-async-${uniquePrefix}`;
 
   const getMarkerId = (marker?: string): string => {
     switch (marker) {
@@ -143,7 +205,9 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
       case 'diamond': return 'marker-diamond';
       case 'diamond-filled': return 'marker-diamond-filled';
       case 'circle': return 'marker-circle';
-      case 'arrow': return customArrowMarkerId || 'marker-arrow';
+      case 'open-arrow': return openArrowId;
+      case 'async-arrow': return asyncArrowId;
+      case 'arrow': return filledArrowId;
       case 'none': return '';
       default: return '';
     }
@@ -154,9 +218,12 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
     ? getMarkerId(edge.markerEnd)
     : edge.markerStart
     ? ''
-    : customArrowMarkerId || 'marker-arrow';
+    : filledArrowId;
 
-  const strokeColor = edge.color || (isSelected ? '#38bdf8' : '#94a3b8');
+  const needsFilledMarker = markerStartId === filledArrowId || markerEndId === filledArrowId;
+  const needsOpenMarker = markerStartId === openArrowId || markerEndId === openArrowId;
+  const needsAsyncMarker = markerStartId === asyncArrowId || markerEndId === asyncArrowId;
+
   const strokeDash =
     edge.lineStyle === 'dashed'
       ? '6 4'
@@ -172,7 +239,37 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
       : 'Corners (Orthogonal)';
 
   const editableSegments =
-    isSelected && edgeType === 'orthogonal' ? getEditableSegments(orthogonalPoints) : [];
+    isSelected && edgeType === 'orthogonal' && !isSelfEdge
+      ? getEditableSegments(orthogonalPoints)
+      : [];
+
+  const markerSize = strokeWidth >= 4 ? 14 : 11;
+  const chevronStrokeWidth = Math.max(1.6, Math.min(3.2, strokeWidth));
+
+  // Label sizing (supports multi-line \n labels)
+  const labelLines = edge.label ? edge.label.split('\n') : [];
+  const maxLineChars = labelLines.reduce((max, line) => Math.max(max, line.length), 0);
+  const lineHeight = 13.5;
+  const labelBoxW = isSequenceEdge
+    ? Math.max(28, maxLineChars * 6.4 + 14)
+    : Math.max(28, maxLineChars * 7 + 14);
+  const labelBoxH = labelLines.length * lineHeight + 6;
+  const maskFill = isSequenceEdge
+    ? themeCanvasBg || (isDark ? '#020617' : '#f8fafc')
+    : isDark
+    ? '#0f172a'
+    : '#ffffff';
+  const labelTextColor = isSelected
+    ? isDark
+      ? '#38bdf8'
+      : '#0284c7'
+    : isSequenceEdge
+    ? isDark
+      ? '#f1f5f9'
+      : '#0f172a'
+    : isDark
+    ? '#cbd5e1'
+    : '#1e293b';
 
   return (
     <g
@@ -201,32 +298,75 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
         }
       }}
     >
-      <title>{`Connector: ${sourceNode.label} → ${targetNode.label} (${styleLabel}) — Click to select, drag segments or + handles to add corners, double-click to reset routing`}</title>
+      <title>{`Connector: ${sourceNode.label} → ${targetNode.label} (${styleLabel}) — Click to select, double-click to reset routing`}</title>
 
-      {customArrowMarkerId &&
-        (markerEndId === customArrowMarkerId || markerStartId === customArrowMarkerId) && (
-          <defs>
+      {(needsFilledMarker || needsOpenMarker || needsAsyncMarker) && (
+        <defs>
+          {needsFilledMarker && (
             <marker
-              id={customArrowMarkerId}
+              id={filledArrowId}
               viewBox="0 0 10 10"
-              refX="8.2"
+              refX="8.8"
               refY="5"
               markerUnits="userSpaceOnUse"
-              markerWidth={(edge.strokeWidth || 2) >= 4 ? 14 : 10}
-              markerHeight={(edge.strokeWidth || 2) >= 4 ? 14 : 10}
+              markerWidth={markerSize}
+              markerHeight={markerSize}
               orient="auto-start-reverse"
             >
-              <path d="M 0 1 L 9 5 L 0 9 z" fill={strokeColor} />
+              <path d="M 0.5 1.2 L 9.5 5 L 0.5 8.8 z" fill={strokeColor} />
             </marker>
-          </defs>
-        )}
+          )}
+          {needsOpenMarker && (
+            <marker
+              id={openArrowId}
+              viewBox="0 0 12 10"
+              refX="10"
+              refY="5"
+              markerUnits="userSpaceOnUse"
+              markerWidth={markerSize + 1}
+              markerHeight={markerSize + 1}
+              orient="auto-start-reverse"
+            >
+              <path
+                d="M 1.5 1.2 L 10 5 L 1.5 8.8"
+                fill="none"
+                stroke={strokeColor}
+                strokeWidth={chevronStrokeWidth}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </marker>
+          )}
+          {needsAsyncMarker && (
+            <marker
+              id={asyncArrowId}
+              viewBox="0 0 12 10"
+              refX="10"
+              refY="5"
+              markerUnits="userSpaceOnUse"
+              markerWidth={markerSize + 1}
+              markerHeight={markerSize + 1}
+              orient="auto-start-reverse"
+            >
+              <path
+                d="M 1.5 1.4 L 10 5 L 1.5 5"
+                fill="none"
+                stroke={strokeColor}
+                strokeWidth={chevronStrokeWidth}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </marker>
+          )}
+        </defs>
+      )}
 
       {/* Invisible wider path for easier clicking/hover */}
       <path
         d={pathD}
         fill="none"
         stroke="transparent"
-        strokeWidth={Math.max(20, (edge.strokeWidth || 2) + 14)}
+        strokeWidth={Math.max(20, strokeWidth + 14)}
         className="pointer-events-auto"
       />
 
@@ -236,11 +376,11 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
           d={pathD}
           fill="none"
           stroke="#38bdf8"
-          strokeWidth={(edge.strokeWidth || 2) + 6}
-          strokeOpacity={0.25}
+          strokeWidth={strokeWidth + 6}
+          strokeOpacity={0.28}
           strokeLinecap="round"
           strokeLinejoin="round"
-          className="pointer-events-none animate-pulse"
+          className="pointer-events-none"
         />
       )}
 
@@ -249,7 +389,7 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
         d={pathD}
         fill="none"
         stroke={strokeColor}
-        strokeWidth={edge.strokeWidth ?? (isSelected ? 2.5 : 1.75)}
+        strokeWidth={strokeWidth}
         strokeDasharray={strokeDash}
         strokeLinejoin="round"
         markerStart={markerStartId ? `url(#${markerStartId})` : undefined}
@@ -257,35 +397,55 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
         className="transition-colors group-hover:stroke-sky-400"
       />
 
-      {/* Edge Label */}
+      {/* Multi-line & Theme-Adaptive Edge Label */}
       {edge.label && (
         <g transform={`translate(${midX}, ${midY})`} className="pointer-events-auto">
           <rect
-            x={-edge.label.length * 3.5 - 6}
-            y={-10}
-            width={edge.label.length * 7 + 12}
-            height={20}
-            rx={4}
-            fill="#0f172a"
-            stroke={isSelected ? '#38bdf8' : '#334155'}
-            strokeWidth={1}
-            className="shadow-sm"
+            x={-labelBoxW / 2}
+            y={-labelBoxH / 2}
+            width={labelBoxW}
+            height={labelBoxH}
+            rx={isSequenceEdge ? 3 : 4}
+            fill={maskFill}
+            fillOpacity={isSequenceEdge ? 0.94 : 1}
+            stroke={
+              isSequenceEdge
+                ? isSelected
+                  ? '#38bdf8'
+                  : 'none'
+                : isSelected
+                ? '#38bdf8'
+                : isDark
+                ? '#334155'
+                : '#cbd5e1'
+            }
+            strokeWidth={isSequenceEdge ? (isSelected ? 1 : 0) : 1}
           />
           <text
             textAnchor="middle"
-            dominantBaseline="central"
-            fill={isSelected ? '#38bdf8' : '#cbd5e1'}
-            fontSize={11}
-            fontWeight="500"
-            fontFamily="monospace"
+            fill={labelTextColor}
+            fontSize={isSequenceEdge ? 11.5 : 11}
+            fontWeight={isSequenceEdge ? '500' : '500'}
+            fontFamily={
+              isSequenceEdge
+                ? "'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif"
+                : 'monospace'
+            }
           >
-            {edge.label}
+            {labelLines.map((line, idx) => {
+              const offsetY = (idx - (labelLines.length - 1) / 2) * lineHeight;
+              return (
+                <tspan key={idx} x={0} y={offsetY} dominantBaseline="central">
+                  {line}
+                </tspan>
+              );
+            })}
           </text>
         </g>
       )}
 
       {/* Multi-Corner Orthogonal Segment Handles & Corner Split Knobs */}
-      {isSelected && edgeType === 'orthogonal' && (
+      {isSelected && edgeType === 'orthogonal' && !isSelfEdge && (
         <g className="pointer-events-auto">
           {editableSegments.map(seg => {
             const isVert = seg.orientation === 'v';
@@ -294,7 +454,7 @@ export const EdgeRenderer: React.FC<EdgeRendererProps> = ({
             const splitAxis: 'x' | 'y' = isVert ? 'x' : 'y';
             const splitCoord = isVert ? seg.x1 : seg.y1;
 
-            // Avoid sitting directly underneath the edge label pill
+            // Avoid sitting directly underneath the edge label box
             const labelCollision =
               !!edge.label && Math.hypot(seg.midX - midX, seg.midY - midY) < 28;
             const sliderX = labelCollision ? seg.x1 + (seg.x2 - seg.x1) * 0.78 : seg.midX;

@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { DiagramNode, Collaborator, getNodeChildDiagrams, NodeImageAttachment } from '../../types/diagram';
+import { DiagramNode, Collaborator, getNodeChildDiagrams, NodeImageAttachment, SequenceActivationBar } from '../../types/diagram';
 import {
   Table,
   CheckCircle2,
@@ -61,6 +61,8 @@ import {
   Type,
   Bold,
   Italic,
+  Trash2,
+  User,
 } from 'lucide-react';
 import { parseAggregationLines } from '../../utils/descriptionAggregation';
 import { WORD_COLOR_PALETTE, renderColoredText, applyWordColorToText } from '../../utils/coloredText';
@@ -76,7 +78,15 @@ import {
 import { workspaceService } from '../../services/workspaceService';
 import { scriptEvaluationService } from '../../services/scriptEvaluationService';
 import { getNodeBackgroundStyle, getDarkerShade } from '../../utils/colorUtils';
-import { NodeAnchor, NODE_ANCHOR_DEFINITIONS, getNodeAnchorRelativeCoords } from '../../utils/diagramAnchors';
+import {
+  NodeAnchor,
+  NODE_ANCHOR_DEFINITIONS,
+  getNodeAnchorRelativeCoords,
+  isSequenceVerticalNode,
+  getSequenceLifelineBounds,
+  clampSequenceYOffset,
+  getSequenceActivationHalfWidth,
+} from '../../utils/diagramAnchors';
 import {
   extractImageFileFromDataTransfer,
   readImageFileFromNavigatorClipboard,
@@ -90,6 +100,8 @@ interface NodeRendererProps {
   isDeemphasized?: boolean;
   isConnectingActive?: boolean;
   connectingSourceNodeId?: string | null;
+  connectingSourceY?: number | null;
+  zoom?: number;
   onMouseEnterNode?: (nodeId: string) => void;
   onMouseLeaveNode?: (nodeId: string) => void;
   onNodeMouseDown?: (nodeId: string, e: React.MouseEvent) => void;
@@ -132,6 +144,8 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
   isDeemphasized = false,
   isConnectingActive = false,
   connectingSourceNodeId = null,
+  connectingSourceY = null,
+  zoom = 1,
   onMouseEnterNode,
   onMouseLeaveNode,
   onNodeMouseDown,
@@ -446,12 +460,209 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
       wsId
     );
   }, [showAggregationBadges, node.documentation?.description, node.id, node.label, scriptBadgeTick]);
+  const [seqHoverY, setSeqHoverY] = React.useState<number | null>(null);
+  const [selectedActivationId, setSelectedActivationId] = React.useState<string | null>(null);
+  const [draggingActivation, setDraggingActivation] = React.useState<{
+    barId: string;
+    mode: 'move' | 'top' | 'bottom';
+    startClientY: number;
+    origStartY: number;
+    origEndY: number;
+  } | null>(null);
+
+  const nodeLatestRef = React.useRef(node);
+  nodeLatestRef.current = node;
+
+  React.useEffect(() => {
+    if (!isSelected) {
+      setSelectedActivationId(null);
+    }
+  }, [isSelected]);
+
+  React.useEffect(() => {
+    if (!draggingActivation || isReadOnly || !onUpdateNodeContent) return;
+
+    const handleMouseMove = (ev: MouseEvent) => {
+      const currentNode = nodeLatestRef.current;
+      const { minY, maxY } = getSequenceLifelineBounds(currentNode);
+      const rawDy = (ev.clientY - draggingActivation.startClientY) / (zoom || 1);
+      const dy = Math.round(rawDy / 5) * 5;
+      const minLen = 24;
+
+      let nextStart = draggingActivation.origStartY;
+      let nextEnd = draggingActivation.origEndY;
+
+      if (draggingActivation.mode === 'move') {
+        const len = draggingActivation.origEndY - draggingActivation.origStartY;
+        nextStart = Math.max(minY, Math.min(maxY - len, draggingActivation.origStartY + dy));
+        nextEnd = nextStart + len;
+      } else if (draggingActivation.mode === 'top') {
+        nextStart = Math.max(
+          minY,
+          Math.min(draggingActivation.origEndY - minLen, draggingActivation.origStartY + dy)
+        );
+      } else {
+        nextEnd = Math.min(
+          maxY,
+          Math.max(draggingActivation.origStartY + minLen, draggingActivation.origEndY + dy)
+        );
+      }
+
+      const list: SequenceActivationBar[] = Array.isArray(currentNode.data?.activations)
+        ? currentNode.data.activations
+        : [];
+      const nextList = list.map(b =>
+        b.id === draggingActivation.barId
+          ? { ...b, startY: Math.round(nextStart), endY: Math.round(nextEnd) }
+          : b
+      );
+      onUpdateNodeContent(currentNode.id, { data: { activations: nextList } });
+    };
+
+    const handleMouseUp = () => {
+      setDraggingActivation(null);
+    };
+
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [draggingActivation, isReadOnly, onUpdateNodeContent, zoom]);
+
+  const handleAddSequenceActivation = React.useCallback(
+    (e?: React.MouseEvent) => {
+      if (e) e.stopPropagation();
+      if (isReadOnly || node.type !== 'uml-sequence-lifeline' || !onUpdateNodeContent) return;
+      const { minY, maxY } = getSequenceLifelineBounds(node);
+      const existing: SequenceActivationBar[] = Array.isArray(node.data?.activations)
+        ? node.data.activations
+        : [];
+      const sorted = [...existing].sort((a, b) => a.endY - b.endY);
+      const lastEnd = sorted.length > 0 ? sorted[sorted.length - 1].endY + 24 : minY + 22;
+      const startY = Math.min(Math.max(minY + 12, lastEnd), Math.max(minY + 12, maxY - 56));
+      const endY = Math.min(maxY - 6, startY + 76);
+      const newBar: SequenceActivationBar = {
+        id: `act-${Date.now()}`,
+        startY: Math.round(startY),
+        endY: Math.round(Math.max(startY + 28, endY)),
+        fill: '#99f6e4',
+        stroke: '#64748b',
+      };
+      onUpdateNodeContent(node.id, { data: { activations: [...existing, newBar] } });
+      setSelectedActivationId(newBar.id);
+    },
+    [isReadOnly, node, onUpdateNodeContent]
+  );
+
   const [showChildQuickMenu, setShowChildQuickMenu] = React.useState(false);
   const activeCollaborator = collaborators.find(c => c.selectedNodeId === node.id);
 
-  // Render 12 perimeter anchor handles on hover or while connecting
+  // Render 12 perimeter anchor handles OR dynamic vertical rail for UML Sequence Lifelines
   const renderAnchors = () => {
     if (isReadOnly) return null;
+
+    if (isSequenceVerticalNode(node)) {
+      const { minY, maxY } = getSequenceLifelineBounds(node);
+      const railHeight = Math.max(20, maxY - minY);
+      const isSourceNode = isConnectingActive && connectingSourceNodeId === node.id;
+      const matchedLevelY =
+        isConnectingActive && connectingSourceY !== null && connectingSourceY !== undefined
+          ? clampSequenceYOffset(node, connectingSourceY - node.y)
+          : null;
+      const isLevelInBounds =
+        connectingSourceY !== null &&
+        connectingSourceY !== undefined &&
+        connectingSourceY >= node.y + minY - 12 &&
+        connectingSourceY <= node.y + maxY + 12;
+
+      const computeSnappedY = (e: React.MouseEvent<HTMLDivElement>) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const ratio = rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+        const rawRelY = minY + Math.max(0, Math.min(1, ratio)) * railHeight;
+        if (
+          isConnectingActive &&
+          connectingSourceY !== null &&
+          connectingSourceY !== undefined &&
+          Math.abs(node.y + rawRelY - connectingSourceY) <= 16
+        ) {
+          return clampSequenceYOffset(node, connectingSourceY - node.y);
+        }
+        return clampSequenceYOffset(node, Math.round(rawRelY / 10) * 10);
+      };
+
+      const dotY = seqHoverY ?? (isConnectingActive && isLevelInBounds ? matchedLevelY : null);
+      const isHorizontalMatch =
+        dotY !== null &&
+        connectingSourceY !== null &&
+        connectingSourceY !== undefined &&
+        Math.abs(node.y + dotY - connectingSourceY) <= 2;
+
+      return (
+        <div
+          data-node-id={node.id}
+          style={{
+            left: '50%',
+            top: `${minY}px`,
+            height: `${railHeight}px`,
+            width: '28px',
+            transform: 'translateX(-50%)',
+          }}
+          className={`absolute cursor-crosshair pointer-events-auto ${
+            isConnectingActive ? 'z-35' : 'z-15'
+          }`}
+          onMouseMove={e => {
+            setSeqHoverY(computeSnappedY(e));
+          }}
+          onMouseLeave={() => setSeqHoverY(null)}
+          onMouseDown={e => {
+            e.stopPropagation();
+            const y = computeSnappedY(e);
+            onStartConnection?.(node.id, `seq:${Math.round(y)}`, e);
+          }}
+          onMouseUp={e => {
+            if (isConnectingActive) {
+              e.stopPropagation();
+              const y = computeSnappedY(e);
+              onCompleteConnection?.(node.id, `seq:${Math.round(y)}`, e);
+            }
+          }}
+          onClick={e => {
+            if (isConnectingActive) {
+              e.stopPropagation();
+              const y = computeSnappedY(e);
+              onCompleteConnection?.(node.id, `seq:${Math.round(y)}`, e);
+            }
+          }}
+          title={
+            isConnectingActive
+              ? isSourceNode
+                ? 'Click lower on this lifeline to create a self-message'
+                : 'Click at any height on this lifeline to connect a horizontal message'
+              : 'Drag from any point on this lifeline to draw a message'
+          }
+        >
+          {dotY !== null && (
+            <div
+              style={{
+                left: '50%',
+                top: `${dotY - minY}px`,
+                transform: 'translate(-50%, -50%)',
+              }}
+              className={`absolute w-3.5 h-3.5 rounded-full border-2 pointer-events-none transition-transform ${
+                isHorizontalMatch
+                  ? 'bg-emerald-400 border-white ring-4 ring-emerald-400/40 scale-125'
+                  : isConnectingActive
+                  ? 'bg-emerald-400 border-white ring-3 ring-emerald-400/30 scale-115'
+                  : 'bg-sky-500 border-white shadow-md scale-110'
+              }`}
+            />
+          )}
+        </div>
+      );
+    }
+
     const isSourceNode = isConnectingActive && connectingSourceNodeId === node.id;
     const isTargetCandidate = isConnectingActive && connectingSourceNodeId !== node.id;
 
@@ -1066,6 +1277,317 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                 <div key={i} className="py-0.5 text-cyan-200 truncate">{m}</div>
               ))}
             </div>
+          </div>
+        );
+      }
+
+      // 7b. UML Sequence Lifeline (Participant Header + Dashed Vertical Lifeline + Interactive Activation Bars)
+      case 'uml-sequence-lifeline': {
+        const { headerHeight, minY, maxY } = getSequenceLifelineBounds(node);
+        const headerFill = node.style?.fill || '#ffffff';
+        const strokeColor = node.style?.stroke || '#6366f1';
+        const lifelineColor = node.data?.lifelineColor || strokeColor;
+        const textColor = node.style?.textColor || '#0f172a';
+        const strokeWidth = node.style?.strokeWidth ?? 2;
+        const rounded = node.style?.rounded !== undefined ? `${node.style.rounded}px` : '4px';
+        const participantKind = node.data?.participantKind || 'system';
+        const stereotype = node.data?.stereotype;
+        const barWidth = Number(node.data?.activationWidth) || 16;
+        const activations: SequenceActivationBar[] = Array.isArray(node.data?.activations)
+          ? node.data.activations
+          : [];
+        const lineHeightPx = Math.max(20, node.height - headerHeight);
+
+        return (
+          <div className="relative w-full h-full pointer-events-none select-none">
+            {/* Participant Header Box */}
+            <div
+              style={{
+                height: `${headerHeight}px`,
+                backgroundColor: headerFill,
+                borderColor: strokeColor,
+                borderWidth: `${strokeWidth}px`,
+                borderStyle: 'solid',
+                borderRadius: rounded,
+                color: textColor,
+              }}
+              className={`relative w-full flex flex-col items-center justify-center px-2 py-1 shadow-sm pointer-events-auto transition-shadow ${
+                isSelected ? 'ring-2 ring-blue-500 ring-offset-1 ring-offset-transparent shadow-lg' : ''
+              }`}
+            >
+              {stereotype && (
+                <span className="text-[9px] font-mono opacity-75 leading-none mb-0.5">
+                  «{stereotype}»
+                </span>
+              )}
+              <div className="flex items-center justify-center gap-1 max-w-full">
+                {participantKind === 'actor' && (
+                  <User className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                )}
+                {participantKind === 'database' && (
+                  <Database className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                )}
+                <span className="text-xs font-bold leading-tight text-center whitespace-pre-line break-words line-clamp-3">
+                  {node.label}
+                </span>
+              </div>
+
+              {/* Quick + Bar shortcut on selected lifeline */}
+              {isSelected && !isReadOnly && (
+                <button
+                  type="button"
+                  onMouseDown={e => e.stopPropagation()}
+                  onClick={handleAddSequenceActivation}
+                  className="absolute -bottom-2.5 right-1 px-1.5 py-0.5 rounded bg-teal-600 hover:bg-teal-500 text-white text-[9px] font-semibold shadow-md border border-white/40 cursor-pointer flex items-center gap-0.5 z-40 transition-transform hover:scale-105"
+                  title="Add an Activation Bar on this lifeline"
+                >
+                  <Plus className="w-2.5 h-2.5" />
+                  <span>Bar</span>
+                </button>
+              )}
+            </div>
+
+            {/* Vertical Dashed Lifeline Center Track */}
+            <div
+              style={{
+                top: `${headerHeight}px`,
+                height: `${lineHeightPx}px`,
+                left: '50%',
+                width: '20px',
+                transform: 'translateX(-50%)',
+              }}
+              className="absolute pointer-events-auto flex justify-center"
+            >
+              <svg
+                width="4"
+                height="100%"
+                className="overflow-visible pointer-events-none"
+              >
+                <line
+                  x1="2"
+                  y1="0"
+                  x2="2"
+                  y2={lineHeightPx}
+                  stroke={lifelineColor}
+                  strokeWidth={2}
+                  strokeDasharray="6 5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </div>
+
+            {/* Activation Bars (Execution Specifications) */}
+            {activations.map(bar => {
+              const clampedStart = Math.max(minY - 2, Math.min(maxY - 20, bar.startY));
+              const clampedEnd = Math.min(maxY, Math.max(clampedStart + 20, bar.endY));
+              const barH = clampedEnd - clampedStart;
+              const isBarSelected = selectedActivationId === bar.id;
+              const barFill = bar.fill || '#99f6e4';
+              const barStroke = bar.stroke || '#64748b';
+
+              return (
+                <div
+                  key={bar.id}
+                  style={{
+                    left: '50%',
+                    top: `${clampedStart}px`,
+                    width: `${barWidth}px`,
+                    height: `${barH}px`,
+                    transform: 'translateX(-50%)',
+                    backgroundColor: barFill,
+                    borderColor: isBarSelected ? '#0284c7' : barStroke,
+                    borderWidth: isBarSelected ? '2px' : '1.5px',
+                    borderStyle: 'solid',
+                  }}
+                  className={`absolute rounded-[2px] shadow-xs transition-shadow ${
+                    isConnectingActive
+                      ? 'pointer-events-none z-10'
+                      : `pointer-events-auto ${!isReadOnly ? 'cursor-ns-resize' : ''}`
+                  } ${isBarSelected ? 'ring-2 ring-sky-400/50 z-25' : 'z-20'}`}
+                  onMouseDown={e => {
+                    if (isReadOnly) return;
+                    e.stopPropagation();
+                    if (!isSelected) {
+                      onNodeMouseDown?.(node.id, e);
+                    }
+                    setSelectedActivationId(bar.id);
+                    setDraggingActivation({
+                      barId: bar.id,
+                      mode: 'move',
+                      startClientY: e.clientY,
+                      origStartY: clampedStart,
+                      origEndY: clampedEnd,
+                    });
+                  }}
+                  onClick={e => {
+                    e.stopPropagation();
+                    setSelectedActivationId(bar.id);
+                  }}
+                  title="Activation Bar — Drag to move vertically, drag top/bottom edges to resize"
+                >
+                  {!isReadOnly && (
+                    <>
+                      {/* Top edge resize handle */}
+                      <div
+                        className="absolute -top-1 left-0 right-0 h-2.5 cursor-ns-resize flex items-center justify-center"
+                        onMouseDown={e => {
+                          e.stopPropagation();
+                          setSelectedActivationId(bar.id);
+                          setDraggingActivation({
+                            barId: bar.id,
+                            mode: 'top',
+                            startClientY: e.clientY,
+                            origStartY: clampedStart,
+                            origEndY: clampedEnd,
+                          });
+                        }}
+                        title="Drag top edge to resize activation"
+                      >
+                        <div className={`w-2.5 h-1 rounded-full ${isBarSelected ? 'bg-sky-500' : 'bg-transparent hover:bg-sky-400'}`} />
+                      </div>
+
+                      {/* Bottom edge resize handle */}
+                      <div
+                        className="absolute -bottom-1 left-0 right-0 h-2.5 cursor-ns-resize flex items-center justify-center"
+                        onMouseDown={e => {
+                          e.stopPropagation();
+                          setSelectedActivationId(bar.id);
+                          setDraggingActivation({
+                            barId: bar.id,
+                            mode: 'bottom',
+                            startClientY: e.clientY,
+                            origStartY: clampedStart,
+                            origEndY: clampedEnd,
+                          });
+                        }}
+                        title="Drag bottom edge to resize activation"
+                      >
+                        <div className={`w-2.5 h-1 rounded-full ${isBarSelected ? 'bg-sky-500' : 'bg-transparent hover:bg-sky-400'}`} />
+                      </div>
+
+                      {/* Quick Bar Actions when this activation bar is selected */}
+                      {isSelected && isBarSelected && (
+                        <div
+                          className="absolute left-full ml-1.5 top-0 flex items-center gap-0.5 bg-slate-900/95 border border-slate-700 rounded-md p-0.5 shadow-lg z-40"
+                          onMouseDown={e => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              const nextFill = barFill === '#ffffff' ? '#99f6e4' : '#ffffff';
+                              const nextList = activations.map(b =>
+                                b.id === bar.id ? { ...b, fill: nextFill } : b
+                              );
+                              onUpdateNodeContent?.(node.id, { data: { activations: nextList } });
+                            }}
+                            className="w-3.5 h-3.5 rounded-sm border border-white/50 cursor-pointer"
+                            style={{ backgroundColor: barFill === '#ffffff' ? '#99f6e4' : '#ffffff' }}
+                            title="Toggle White / Mint Teal activation bar fill"
+                          />
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              const nextList = activations.filter(b => b.id !== bar.id);
+                              onUpdateNodeContent?.(node.id, { data: { activations: nextList } });
+                              setSelectedActivationId(null);
+                            }}
+                            className="p-0.5 text-rose-400 hover:text-rose-200 cursor-pointer"
+                            title="Remove activation bar"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        );
+      }
+
+      // 7c. Standalone UML Sequence Activation Bar
+      case 'uml-sequence-activation': {
+        const fill = node.style?.fill || '#99f6e4';
+        const stroke = node.style?.stroke || '#64748b';
+        const strokeWidth = node.style?.strokeWidth ?? 1.5;
+        return (
+          <div
+            className="w-full h-full rounded-[2px] shadow-xs pointer-events-auto"
+            style={{
+              backgroundColor: fill,
+              borderColor: stroke,
+              borderWidth: `${strokeWidth}px`,
+              borderStyle: 'solid',
+            }}
+          />
+        );
+      }
+
+      // 7d. UML Sequence Combined Fragment (alt / opt / loop / par / break)
+      case 'uml-sequence-fragment': {
+        const fill = node.style?.fill || 'rgba(148, 163, 184, 0.06)';
+        const stroke = node.style?.stroke || '#64748b';
+        const textColor = node.style?.textColor || '#1e293b';
+        const operator = node.data?.operator || 'alt';
+        const guard = node.data?.guard || node.label || 'condition';
+        const hasElse = Boolean(node.data?.hasElse);
+        const elseGuard = node.data?.elseGuard || 'else';
+        const elseRatio = Math.min(0.85, Math.max(0.25, Number(node.data?.elseRatio) || 0.55));
+
+        return (
+          <div
+            className={`relative w-full h-full rounded-[4px] pointer-events-none ${
+              isSelected ? 'ring-2 ring-blue-400/70' : ''
+            }`}
+            style={{
+              backgroundColor: fill,
+              border: `1.5px solid ${stroke}`,
+            }}
+          >
+            {/* Top-left Operator Pentagon Tab (draggable/selectable handle) */}
+            <div className="flex items-center gap-2 pointer-events-auto">
+              <div
+                className="px-2.5 py-1 text-[11px] font-bold tracking-wide shadow-xs"
+                style={{
+                  backgroundColor: stroke,
+                  color: '#ffffff',
+                  clipPath: 'polygon(0 0, 100% 0, 100% 65%, calc(100% - 9px) 100%, 0 100%)',
+                  paddingRight: '14px',
+                }}
+              >
+                {operator}
+              </div>
+              {guard && (
+                <span
+                  className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900/75"
+                  style={{ color: textColor }}
+                >
+                  [{guard}]
+                </span>
+              )}
+            </div>
+
+            {/* Optional [else] Compartment Divider */}
+            {hasElse && (
+              <div
+                style={{
+                  top: `${elseRatio * 100}%`,
+                  borderTop: `1.5px dashed ${stroke}`,
+                }}
+                className="absolute left-0 right-0 pointer-events-none"
+              >
+                <span
+                  className="inline-block ml-2 mt-0.5 text-[10px] font-medium px-1.5 py-0.2 rounded bg-white/80 dark:bg-slate-900/75"
+                  style={{ color: textColor }}
+                >
+                  [{elseGuard}]
+                </span>
+              </div>
+            )}
           </div>
         );
       }
@@ -3268,6 +3790,14 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
         touchAction: 'none',
         zIndex: isEditingDescription
           ? 1000
+          : node.type === 'uml-sequence-fragment'
+          ? isSelected
+            ? 8
+            : 4
+          : node.type === 'uml-sequence-lifeline'
+          ? isSelected
+            ? 18
+            : 12
           : isHovered
           ? 900
           : isSelected
@@ -3281,8 +3811,12 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
         filter: isDeemphasized ? 'grayscale(45%)' : 'none',
         transition: 'opacity 0.2s ease, filter 0.2s ease, box-shadow 0.2s ease',
       }}
-      className={`absolute group select-none pointer-events-auto ${
-        isSelected
+      className={`absolute group select-none ${
+        node.type === 'uml-sequence-lifeline' || node.type === 'uml-sequence-fragment'
+          ? 'pointer-events-none'
+          : 'pointer-events-auto'
+      } ${
+        isSelected && node.type !== 'uml-sequence-lifeline' && node.type !== 'uml-sequence-fragment'
           ? node.type === 'fishbone-junction'
             ? 'ring-2 ring-blue-400 rounded-full shadow-lg'
             : 'ring-2 ring-blue-400 ring-offset-2 ring-offset-slate-950 shadow-xl'
@@ -3807,6 +4341,37 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
 
       {/* Interactive Resize Handles (Corner & Edge handles rendered when node is selected) */}
       {isSelected && !isReadOnly && node.type !== 'fishbone-junction' && (
+        node.type === 'uml-sequence-lifeline' ? (
+          <>
+            {/* Lifeline Header Width & Bottom Length Handles */}
+            <div
+              className="absolute -left-1 w-2 h-4 bg-white border border-blue-500 rounded-full shadow-md cursor-ew-resize z-40 pointer-events-auto hover:scale-125 transition-transform"
+              style={{ top: `${Math.round(getSequenceLifelineBounds(node).headerHeight / 2)}px`, transform: 'translateY(-50%)' }}
+              onMouseDown={e => {
+                e.stopPropagation();
+                onStartResize?.(node.id, 'w', e);
+              }}
+              title="Resize participant header width"
+            />
+            <div
+              className="absolute -right-1 w-2 h-4 bg-white border border-blue-500 rounded-full shadow-md cursor-ew-resize z-40 pointer-events-auto hover:scale-125 transition-transform"
+              style={{ top: `${Math.round(getSequenceLifelineBounds(node).headerHeight / 2)}px`, transform: 'translateY(-50%)' }}
+              onMouseDown={e => {
+                e.stopPropagation();
+                onStartResize?.(node.id, 'e', e);
+              }}
+              title="Resize participant header width"
+            />
+            <div
+              className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-5 h-2.5 bg-white border-2 border-blue-600 rounded-full shadow-md cursor-ns-resize z-40 pointer-events-auto hover:scale-125 transition-transform"
+              onMouseDown={e => {
+                e.stopPropagation();
+                onStartResize?.(node.id, 's', e);
+              }}
+              title="Drag to extend or shorten lifeline"
+            />
+          </>
+        ) : (
         <>
           {/* Corner Handles */}
           <div
@@ -3876,27 +4441,55 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
             title="Resize width"
           />
         </>
+        )
       )}
 
       {/* Inline Label Editor (on Double Click) */}
       {isEditingLabel && (
         <div
-          className="absolute inset-0 bg-slate-900/90 rounded border-2 border-blue-400 flex items-center justify-center p-2 z-50 shadow-2xl"
+          className={
+            node.type === 'uml-sequence-lifeline'
+              ? 'absolute top-0 left-0 right-0 bg-slate-900/95 rounded border-2 border-blue-400 flex items-center justify-center p-1.5 z-50 shadow-2xl pointer-events-auto'
+              : 'absolute inset-0 bg-slate-900/90 rounded border-2 border-blue-400 flex items-center justify-center p-2 z-50 shadow-2xl pointer-events-auto'
+          }
+          style={
+            node.type === 'uml-sequence-lifeline'
+              ? { height: `${Math.max(54, getSequenceLifelineBounds(node).headerHeight)}px` }
+              : undefined
+          }
           onClick={e => e.stopPropagation()}
           onMouseDown={e => e.stopPropagation()}
         >
-          <input
-            type="text"
-            value={editedLabel}
-            onChange={e => setEditedLabel(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Enter') handleSaveLabel();
-              if (e.key === 'Escape') setIsEditingLabel(false);
-            }}
-            onBlur={handleSaveLabel}
-            autoFocus
-            className="w-full bg-slate-950 text-white text-xs px-2 py-1 rounded border border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-400 text-center"
-          />
+          {node.type === 'uml-sequence-lifeline' ? (
+            <textarea
+              rows={2}
+              value={editedLabel}
+              onChange={e => setEditedLabel(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSaveLabel();
+                }
+                if (e.key === 'Escape') setIsEditingLabel(false);
+              }}
+              onBlur={handleSaveLabel}
+              autoFocus
+              className="w-full h-full bg-slate-950 text-white text-xs px-1.5 py-1 rounded border border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-400 text-center resize-none leading-tight"
+            />
+          ) : (
+            <input
+              type="text"
+              value={editedLabel}
+              onChange={e => setEditedLabel(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter') handleSaveLabel();
+                if (e.key === 'Escape') setIsEditingLabel(false);
+              }}
+              onBlur={handleSaveLabel}
+              autoFocus
+              className="w-full bg-slate-950 text-white text-xs px-2 py-1 rounded border border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-400 text-center"
+            />
+          )}
         </div>
       )}
     </div>
