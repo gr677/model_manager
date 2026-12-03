@@ -70,22 +70,143 @@ export function cleanTextForSpeech(label?: string, description?: string): string
 }
 
 /**
+ * Splits text into natural sentence/clause chunks.
+ * Chunking prevents Chrome's 15-second SpeechSynthesis timeout and allows
+ * instant recovery if a chunk gets interrupted by blur or element unmount.
+ */
+function splitIntoSentenceChunks(text: string): string[] {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+
+  const rawSentences = normalized.match(/[^.!?]+[.!?]+|[^.!?]+$/g);
+  if (!rawSentences) return [normalized];
+
+  const chunks: string[] = [];
+  for (const raw of rawSentences) {
+    const s = raw.trim();
+    if (!s) continue;
+    if (s.length > 180) {
+      const subParts = s.split(/(?<=[,;:])\s+/);
+      for (const sub of subParts) {
+        const trimmed = sub.trim();
+        if (trimmed) chunks.push(trimmed);
+      }
+    } else {
+      chunks.push(s);
+    }
+  }
+
+  return chunks.length > 0 ? chunks : [normalized];
+}
+
+/**
  * Checks if browser supports SpeechSynthesis.
  */
 export function isSpeechSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 }
 
+/**
+ * Audio keep-alive via Web Audio API.
+ * An active AudioContext signals to Chrome/Chromium that the iframe is producing audio,
+ * preventing Chrome from suspending the background audio/speech pipeline on blur or unmount.
+ */
+class WebAudioKeepAlive {
+  private ctx: AudioContext | null = null;
+  private osc: OscillatorNode | null = null;
+  private gain: GainNode | null = null;
+
+  public start(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+
+      if (!this.ctx || this.ctx.state === 'closed') {
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === 'suspended') {
+        void this.ctx.resume();
+      }
+      if (!this.osc && this.ctx) {
+        this.gain = this.ctx.createGain();
+        // Near-silent audio gain keeps audio pipeline open without audible noise
+        this.gain.gain.value = 0.00005;
+        this.osc = this.ctx.createOscillator();
+        this.osc.frequency.value = 220;
+        this.osc.connect(this.gain);
+        this.gain.connect(this.ctx.destination);
+        this.osc.start();
+      }
+    } catch {
+      // Gracefully ignore autoplay restrictions if any
+    }
+  }
+
+  public stop(): void {
+    try {
+      if (this.osc) {
+        this.osc.stop();
+        this.osc.disconnect();
+        this.osc = null;
+      }
+      if (this.gain) {
+        this.gain.disconnect();
+        this.gain = null;
+      }
+      if (this.ctx && this.ctx.state !== 'closed') {
+        void this.ctx.close();
+        this.ctx = null;
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+declare global {
+  interface Window {
+    __aisSpeechUtterance?: SpeechSynthesisUtterance | null;
+  }
+}
+
 class SpeechManager {
   private activeState: ActiveSpeechState = { isSpeaking: false };
   private listeners: Array<(state: ActiveSpeechState) => void> = [];
-  private activeUtterance: SpeechSynthesisUtterance | null = null;
-  private resumeTimer: number | null = null;
+  private chunks: string[] = [];
+  private currentChunkIndex = 0;
+  private retryCount = 0;
+  private isExplicitlyStopped = true;
+  private keepAliveAudio = new WebAudioKeepAlive();
+  private heartbeatTimer: number | null = null;
+  private currentRate = 1.0;
+  private currentPitch = 1.0;
+  private preferredVoice: SpeechSynthesisVoice | null = null;
 
   constructor() {
     if (typeof window !== 'undefined') {
-      window.addEventListener('beforeunload', () => {
-        this.stop();
+      window.addEventListener('beforeunload', () => this.stop());
+
+      // Chrome triggers blur when the popup unmounts or mouse leaves the iframe.
+      // Resume immediately so audio never cuts off mid-speech.
+      window.addEventListener('blur', () => {
+        if (!this.isExplicitlyStopped && this.activeState.isSpeaking) {
+          window.setTimeout(() => this.kickstart(), 40);
+        }
+      });
+
+      window.addEventListener('focus', () => {
+        if (!this.isExplicitlyStopped && this.activeState.isSpeaking) {
+          this.kickstart();
+        }
+      });
+
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && !this.isExplicitlyStopped && this.activeState.isSpeaking) {
+          this.kickstart();
+        }
       });
     }
   }
@@ -107,15 +228,14 @@ class SpeechManager {
     this.listeners.forEach(l => l(state));
   }
 
-  private clearResumeInterval(): void {
-    if (this.resumeTimer !== null) {
-      window.clearInterval(this.resumeTimer);
-      this.resumeTimer = null;
-    }
-  }
-
   public stop(): void {
-    this.clearResumeInterval();
+    this.isExplicitlyStopped = true;
+    this.chunks = [];
+    this.currentChunkIndex = 0;
+    this.retryCount = 0;
+    this.stopHeartbeat();
+    this.keepAliveAudio.stop();
+
     if (isSpeechSupported()) {
       try {
         window.speechSynthesis.cancel();
@@ -123,10 +243,44 @@ class SpeechManager {
         // ignore
       }
     }
-    this.activeUtterance = null;
+    if (typeof window !== 'undefined') {
+      window.__aisSpeechUtterance = null;
+    }
+
     if (this.activeState.isSpeaking) {
       this.activeState = { isSpeaking: false };
       this.notify();
+    }
+  }
+
+  private startHeartbeat(): void {
+    this.stopHeartbeat();
+    this.heartbeatTimer = window.setInterval(() => {
+      if (this.isExplicitlyStopped || !this.activeState.isSpeaking) {
+        this.stopHeartbeat();
+        return;
+      }
+      this.kickstart();
+    }, 400);
+  }
+
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) {
+      window.clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  private kickstart(): void {
+    if (!isSpeechSupported() || this.isExplicitlyStopped) return;
+    try {
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      } else if (!window.speechSynthesis.speaking && this.currentChunkIndex < this.chunks.length) {
+        this.speakCurrentChunk();
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -136,87 +290,151 @@ class SpeechManager {
     text: string;
     rate?: number;
     pitch?: number;
-  }): SpeechSynthesisUtterance | null {
-    if (!isSpeechSupported()) return null;
+  }): void {
+    if (!isSpeechSupported()) return;
 
     this.stop();
 
     const cleanText = cleanTextForSpeech(params.label, params.text).trim();
-    if (!cleanText) {
+    if (!cleanText) return;
+
+    this.chunks = splitIntoSentenceChunks(cleanText);
+    if (this.chunks.length === 0) return;
+
+    this.isExplicitlyStopped = false;
+    this.currentChunkIndex = 0;
+    this.retryCount = 0;
+    this.currentRate = params.rate ?? 1.0;
+    this.currentPitch = params.pitch ?? 1.0;
+    this.preferredVoice = this.pickVoice();
+
+    this.activeState = {
+      nodeId: params.nodeId,
+      label: params.label || 'Node Description',
+      text: cleanText,
+      isSpeaking: true,
+    };
+    this.notify();
+
+    // Start background keep-alive audio so Chrome keeps audio thread running through blurs and unmounts
+    this.keepAliveAudio.start();
+    this.startHeartbeat();
+
+    this.speakCurrentChunk();
+  }
+
+  private pickVoice(): SpeechSynthesisVoice | null {
+    try {
+      const voices = window.speechSynthesis.getVoices();
+      if (!voices || voices.length === 0) return null;
+      return (
+        voices.find(
+          v =>
+            v.lang.startsWith('en') &&
+            (v.name.includes('Natural') || v.name.includes('Google') || v.name.includes('Enhanced'))
+        ) ||
+        voices.find(v => v.lang.startsWith('en')) ||
+        voices[0]
+      );
+    } catch {
       return null;
+    }
+  }
+
+  private speakCurrentChunk(): void {
+    if (this.isExplicitlyStopped) return;
+    if (this.currentChunkIndex >= this.chunks.length) {
+      this.finish();
+      return;
+    }
+
+    const chunkText = this.chunks[this.currentChunkIndex];
+    if (!chunkText || !chunkText.trim()) {
+      this.currentChunkIndex++;
+      this.speakCurrentChunk();
+      return;
     }
 
     try {
-      const utterance = new SpeechSynthesisUtterance(cleanText);
-      utterance.rate = params.rate ?? 1.0;
-      utterance.pitch = params.pitch ?? 1.0;
-
-      // Pick preferred English voice
-      try {
-        const voices = window.speechSynthesis.getVoices();
-        if (voices && voices.length > 0) {
-          const englishVoice =
-            voices.find(
-              v =>
-                v.lang.startsWith('en') &&
-                (v.name.includes('Natural') || v.name.includes('Google') || v.name.includes('Enhanced'))
-            ) ||
-            voices.find(v => v.lang.startsWith('en')) ||
-            voices[0];
-          if (englishVoice) {
-            utterance.voice = englishVoice;
-          }
-        }
-      } catch {
-        // ignore voice errors
+      const utterance = new SpeechSynthesisUtterance(chunkText);
+      utterance.rate = this.currentRate;
+      utterance.pitch = this.currentPitch;
+      if (this.preferredVoice) {
+        utterance.voice = this.preferredVoice;
       }
 
-      utterance.onstart = () => {
-        this.activeState = {
-          nodeId: params.nodeId,
-          label: params.label || 'Node Description',
-          text: cleanText,
-          isSpeaking: true,
-        };
-        this.notify();
-
-        // Chrome SpeechSynthesis keep-alive workaround (prevents unexpected pause on long text)
-        this.clearResumeInterval();
-        this.resumeTimer = window.setInterval(() => {
-          if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
-            window.speechSynthesis.pause();
-            window.speechSynthesis.resume();
-          } else {
-            this.clearResumeInterval();
-          }
-        }, 12000);
-      };
+      // Strong window reference prevents V8 GC from collecting utterance when popup unmounts
+      if (typeof window !== 'undefined') {
+        window.__aisSpeechUtterance = utterance;
+      }
 
       utterance.onend = () => {
-        this.clearResumeInterval();
-        this.activeUtterance = null;
-        this.activeState = { isSpeaking: false };
-        this.notify();
-      };
-
-      utterance.onerror = e => {
-        this.clearResumeInterval();
-        this.activeUtterance = null;
-        if (e?.error !== 'canceled' && e?.error !== 'interrupted') {
-          console.warn('[TextToSpeech] Utterance error:', e?.error);
+        if (this.isExplicitlyStopped) return;
+        this.retryCount = 0;
+        this.currentChunkIndex++;
+        if (this.currentChunkIndex < this.chunks.length) {
+          this.speakCurrentChunk();
+        } else {
+          this.finish();
         }
-        this.activeState = { isSpeaking: false };
-        this.notify();
       };
 
-      this.activeUtterance = utterance;
+      utterance.onerror = (e: SpeechSynthesisErrorEvent) => {
+        if (this.isExplicitlyStopped) return;
+
+        // When focus shifts, popup unmounts, or window blurs, Chrome triggers 'interrupted' or 'canceled'.
+        // DO NOT stop playback; recover immediately and continue speaking.
+        if (e?.error === 'interrupted' || e?.error === 'canceled') {
+          this.kickstart();
+
+          if (this.retryCount < 4) {
+            this.retryCount++;
+            window.setTimeout(() => {
+              if (!this.isExplicitlyStopped && this.activeState.isSpeaking) {
+                this.speakCurrentChunk();
+              }
+            }, 60);
+            return;
+          }
+
+          // If a chunk is repeatedly interrupted, advance to the next chunk rather than dying
+          this.retryCount = 0;
+          this.currentChunkIndex++;
+          window.setTimeout(() => {
+            if (!this.isExplicitlyStopped && this.activeState.isSpeaking) {
+              this.speakCurrentChunk();
+            }
+          }, 60);
+          return;
+        }
+
+        console.warn('[TextToSpeech] Utterance error:', e?.error);
+        this.currentChunkIndex++;
+        if (this.currentChunkIndex < this.chunks.length) {
+          this.speakCurrentChunk();
+        } else {
+          this.finish();
+        }
+      };
+
       window.speechSynthesis.speak(utterance);
-      return utterance;
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
     } catch (err) {
-      console.warn('[TextToSpeech] Failed to speak utterance:', err);
-      this.stop();
-      return null;
+      console.warn('[TextToSpeech] Failed to speak chunk:', err);
+      this.finish();
     }
+  }
+
+  private finish(): void {
+    this.stopHeartbeat();
+    this.keepAliveAudio.stop();
+    if (typeof window !== 'undefined') {
+      window.__aisSpeechUtterance = null;
+    }
+    this.activeState = { isSpeaking: false };
+    this.notify();
   }
 }
 
@@ -225,7 +443,11 @@ export const speechManager = new SpeechManager();
 /**
  * Helper to speak node description and keep reading even when mouse leaves popup.
  */
-export function speakNodeDescription(nodeId: string | undefined, label: string | undefined, description: string | undefined): void {
+export function speakNodeDescription(
+  nodeId: string | undefined,
+  label: string | undefined,
+  description: string | undefined
+): void {
   speechManager.speak({
     nodeId,
     label,
