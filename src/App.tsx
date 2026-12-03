@@ -48,7 +48,8 @@ import { UnsavedChangesModal } from './components/modals/UnsavedChangesModal';
 import { ImageLightboxModal } from './components/modals/ImageLightboxModal';
 import { NodeImageAttachment } from './types/diagram';
 import { workspaceService } from './services/workspaceService';
-import { CheckCircle, AlertTriangle, X, Info } from 'lucide-react';
+import { CheckCircle, AlertTriangle, X, Info, Volume2, Square } from 'lucide-react';
+import { speechManager, stopSpeaking, ActiveSpeechState } from './utils/textToSpeech';
 import { THEMES } from './utils/themeConfig';
 import { AggregationsPanel } from './components/aggregations/AggregationsPanel';
 import { collectAggregationsFromPageAndChildren, AggregatedItem, AggregationDataType } from './utils/descriptionAggregation';
@@ -81,6 +82,11 @@ export default function App() {
       setScriptEvalVersion(v => v + 1);
     });
     return unsub;
+  }, []);
+
+  const [speechState, setSpeechState] = useState<ActiveSpeechState>(() => speechManager.getState());
+  useEffect(() => {
+    return speechManager.subscribe(setSpeechState);
   }, []);
 
   const [activePageId, setActivePageId] = useState<string>(() => {
@@ -3000,6 +3006,25 @@ export default function App() {
             className="ml-2 text-slate-400 hover:text-white p-0.5 cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+      {/* Floating Audio Controller when description is being read aloud */}
+      {speechState.isSpeaking && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2 rounded-full shadow-2xl border backdrop-blur-md bg-slate-900/95 border-emerald-500/40 text-slate-100 text-xs animate-in fade-in slide-in-from-bottom-3 duration-150">
+          <Volume2 className="w-4 h-4 text-emerald-400 animate-pulse shrink-0" />
+          <div className="flex items-center gap-1.5 max-w-xs md:max-w-md truncate">
+            <span className="text-slate-400">Reading aloud:</span>
+            <span className="font-semibold text-emerald-300 truncate">{speechState.label || 'Node Description'}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => stopSpeaking()}
+            className="flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 hover:text-white text-[11px] font-semibold cursor-pointer transition-colors shrink-0 ml-1"
+            title="Stop reading aloud"
+          >
+            <Square className="w-2.5 h-2.5 fill-current" />
+            <span>Stop</span>
           </button>
         </div>
       )}

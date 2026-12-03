@@ -69,7 +69,13 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { cleanTextForSpeech, speakText, stopSpeaking, isSpeechSupported } from '../../utils/textToSpeech';
+import {
+  speechManager,
+  speakNodeDescription,
+  stopSpeaking,
+  isSpeechSupported,
+  ActiveSpeechState,
+} from '../../utils/textToSpeech';
 import { workspaceService } from '../../services/workspaceService';
 import {
   extractImageFileFromDataTransfer,
@@ -160,28 +166,19 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   const [workspaceImages, setWorkspaceImages] = useState<Array<{ filename: string; url: string; size: number }>>([]);
   const [showWorkspaceImagePicker, setShowWorkspaceImagePicker] = useState(false);
   const [isAwaitingInspectorPaste, setIsAwaitingInspectorPaste] = useState(false);
-  const [isSpeakingDocs, setIsSpeakingDocs] = useState(false);
+  const [speechState, setSpeechState] = useState<ActiveSpeechState>(() => speechManager.getState());
   const inspectorPasteInputRef = React.useRef<HTMLInputElement>(null);
   const stickyDocsTextareaRef = React.useRef<HTMLTextAreaElement>(null);
 
-  // Stop speech when closing or changing nodes
   React.useEffect(() => {
-    return () => {
-      stopSpeaking();
-    };
+    return speechManager.subscribe(setSpeechState);
   }, []);
 
-  React.useEffect(() => {
-    if (isSpeakingDocs) {
-      stopSpeaking();
-      setIsSpeakingDocs(false);
-    }
-  }, [selectedNode?.id]);
+  const isSpeakingDocs = Boolean(speechState.isSpeaking && selectedNode && speechState.nodeId === selectedNode.id);
 
   const handleToggleSpeechDocs = React.useCallback(() => {
     if (isSpeakingDocs) {
       stopSpeaking();
-      setIsSpeakingDocs(false);
       return;
     }
     if (!selectedNode) return;
@@ -190,12 +187,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
       selectedNode.data?.description ||
       selectedNode.data?.notes ||
       '';
-    const speechText = cleanTextForSpeech(selectedNode.label, desc);
-    speakText(speechText, {
-      onStart: () => setIsSpeakingDocs(true),
-      onEnd: () => setIsSpeakingDocs(false),
-      onError: () => setIsSpeakingDocs(false),
-    });
+    speakNodeDescription(selectedNode.id, selectedNode.label, desc);
   }, [isSpeakingDocs, selectedNode]);
 
   const handleApplyInspectorStickyWordColor = React.useCallback(

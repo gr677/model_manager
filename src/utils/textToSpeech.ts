@@ -5,6 +5,13 @@
 
 import { stripWordColorMarkup } from './coloredText';
 
+export interface ActiveSpeechState {
+  nodeId?: string;
+  label?: string;
+  text?: string;
+  isSpeaking: boolean;
+}
+
 /**
  * Normalizes node description and label text for natural, smooth speech synthesis.
  * Strips formatting markup, parses tag lines into natural speech, and formats script calls.
@@ -69,85 +76,166 @@ export function isSpeechSupported(): boolean {
   return typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 }
 
-/**
- * Speaks text using the browser's native Web Speech API.
- */
-export function speakText(
-  text: string,
-  options?: {
+class SpeechManager {
+  private activeState: ActiveSpeechState = { isSpeaking: false };
+  private listeners: Array<(state: ActiveSpeechState) => void> = [];
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
+  private resumeTimer: number | null = null;
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      window.addEventListener('beforeunload', () => {
+        this.stop();
+      });
+    }
+  }
+
+  public getState(): ActiveSpeechState {
+    return this.activeState;
+  }
+
+  public subscribe(listener: (state: ActiveSpeechState) => void): () => void {
+    this.listeners.push(listener);
+    listener(this.activeState);
+    return () => {
+      this.listeners = this.listeners.filter(l => l !== listener);
+    };
+  }
+
+  private notify(): void {
+    const state = { ...this.activeState };
+    this.listeners.forEach(l => l(state));
+  }
+
+  private clearResumeInterval(): void {
+    if (this.resumeTimer !== null) {
+      window.clearInterval(this.resumeTimer);
+      this.resumeTimer = null;
+    }
+  }
+
+  public stop(): void {
+    this.clearResumeInterval();
+    if (isSpeechSupported()) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeUtterance = null;
+    if (this.activeState.isSpeaking) {
+      this.activeState = { isSpeaking: false };
+      this.notify();
+    }
+  }
+
+  public speak(params: {
+    nodeId?: string;
+    label?: string;
+    text: string;
     rate?: number;
     pitch?: number;
-    onStart?: () => void;
-    onEnd?: () => void;
-    onError?: (err?: any) => void;
-  }
-): SpeechSynthesisUtterance | null {
-  if (!isSpeechSupported()) return null;
+  }): SpeechSynthesisUtterance | null {
+    if (!isSpeechSupported()) return null;
 
-  try {
-    window.speechSynthesis.cancel();
+    this.stop();
 
-    const trimmed = text.trim();
-    if (!trimmed) {
-      options?.onEnd?.();
+    const cleanText = cleanTextForSpeech(params.label, params.text).trim();
+    if (!cleanText) {
       return null;
     }
 
-    const utterance = new SpeechSynthesisUtterance(trimmed);
-    utterance.rate = options?.rate ?? 1.0;
-    utterance.pitch = options?.pitch ?? 1.0;
-
-    // Pick best English voice if available
     try {
-      const voices = window.speechSynthesis.getVoices();
-      if (voices && voices.length > 0) {
-        const englishVoice =
-          voices.find(v => v.lang.startsWith('en') && (v.name.includes('Natural') || v.name.includes('Google') || v.name.includes('Enhanced'))) ||
-          voices.find(v => v.lang.startsWith('en')) ||
-          voices[0];
-        if (englishVoice) {
-          utterance.voice = englishVoice;
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      utterance.rate = params.rate ?? 1.0;
+      utterance.pitch = params.pitch ?? 1.0;
+
+      // Pick preferred English voice
+      try {
+        const voices = window.speechSynthesis.getVoices();
+        if (voices && voices.length > 0) {
+          const englishVoice =
+            voices.find(
+              v =>
+                v.lang.startsWith('en') &&
+                (v.name.includes('Natural') || v.name.includes('Google') || v.name.includes('Enhanced'))
+            ) ||
+            voices.find(v => v.lang.startsWith('en')) ||
+            voices[0];
+          if (englishVoice) {
+            utterance.voice = englishVoice;
+          }
         }
+      } catch {
+        // ignore voice errors
       }
-    } catch {
-      // Ignore voice selection errors
+
+      utterance.onstart = () => {
+        this.activeState = {
+          nodeId: params.nodeId,
+          label: params.label || 'Node Description',
+          text: cleanText,
+          isSpeaking: true,
+        };
+        this.notify();
+
+        // Chrome SpeechSynthesis keep-alive workaround (prevents unexpected pause on long text)
+        this.clearResumeInterval();
+        this.resumeTimer = window.setInterval(() => {
+          if (window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
+            window.speechSynthesis.pause();
+            window.speechSynthesis.resume();
+          } else {
+            this.clearResumeInterval();
+          }
+        }, 12000);
+      };
+
+      utterance.onend = () => {
+        this.clearResumeInterval();
+        this.activeUtterance = null;
+        this.activeState = { isSpeaking: false };
+        this.notify();
+      };
+
+      utterance.onerror = e => {
+        this.clearResumeInterval();
+        this.activeUtterance = null;
+        if (e?.error !== 'canceled' && e?.error !== 'interrupted') {
+          console.warn('[TextToSpeech] Utterance error:', e?.error);
+        }
+        this.activeState = { isSpeaking: false };
+        this.notify();
+      };
+
+      this.activeUtterance = utterance;
+      window.speechSynthesis.speak(utterance);
+      return utterance;
+    } catch (err) {
+      console.warn('[TextToSpeech] Failed to speak utterance:', err);
+      this.stop();
+      return null;
     }
-
-    utterance.onstart = () => {
-      options?.onStart?.();
-    };
-
-    utterance.onend = () => {
-      options?.onEnd?.();
-    };
-
-    utterance.onerror = (e) => {
-      // 'canceled' or 'interrupted' are normal when user clicks stop
-      if (e?.error !== 'canceled' && e?.error !== 'interrupted') {
-        console.warn('[TextToSpeech] Utterance error:', e?.error);
-      }
-      options?.onEnd?.();
-      options?.onError?.(e);
-    };
-
-    window.speechSynthesis.speak(utterance);
-    return utterance;
-  } catch (err) {
-    console.warn('[TextToSpeech] speakText failed:', err);
-    options?.onError?.(err);
-    return null;
   }
+}
+
+export const speechManager = new SpeechManager();
+
+/**
+ * Helper to speak node description and keep reading even when mouse leaves popup.
+ */
+export function speakNodeDescription(nodeId: string | undefined, label: string | undefined, description: string | undefined): void {
+  speechManager.speak({
+    nodeId,
+    label,
+    text: description || '',
+  });
 }
 
 /**
  * Stops any active speech synthesis.
  */
 export function stopSpeaking(): void {
-  if (isSpeechSupported()) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // ignore
-    }
-  }
+  speechManager.stop();
 }

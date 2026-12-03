@@ -68,7 +68,14 @@ import {
 } from 'lucide-react';
 import { parseAggregationLines } from '../../utils/descriptionAggregation';
 import { WORD_COLOR_PALETTE, renderColoredText, applyWordColorToText } from '../../utils/coloredText';
-import { cleanTextForSpeech, speakText, stopSpeaking, isSpeechSupported } from '../../utils/textToSpeech';
+import {
+  cleanTextForSpeech,
+  speechManager,
+  speakNodeDescription,
+  stopSpeaking,
+  isSpeechSupported,
+  ActiveSpeechState,
+} from '../../utils/textToSpeech';
 import {
   STICKY_FONT_FAMILIES,
   STICKY_FONT_SIZES,
@@ -182,7 +189,7 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
   );
   const [isAwaitingImagePaste, setIsAwaitingImagePaste] = React.useState(false);
   const [imagePasteNotice, setImagePasteNotice] = React.useState<string | null>(null);
-  const [isSpeakingDescription, setIsSpeakingDescription] = React.useState(false);
+  const [speechState, setSpeechState] = React.useState<ActiveSpeechState>(() => speechManager.getState());
   const [mouseEntryPos, setMouseEntryPos] = React.useState<{ x: number; y: number } | null>(null);
   const hoverLeaveTimerRef = React.useRef<number | null>(null);
   const popupRef = React.useRef<HTMLDivElement | null>(null);
@@ -191,6 +198,12 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
   const stickyBodyTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const imageNodeFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const imagePasteTrapRef = React.useRef<HTMLTextAreaElement | null>(null);
+
+  React.useEffect(() => {
+    return speechManager.subscribe(setSpeechState);
+  }, []);
+
+  const isSpeakingThisNode = speechState.isSpeaking && speechState.nodeId === node.id;
 
   const clearHoverLeaveTimer = React.useCallback(() => {
     if (hoverLeaveTimerRef.current !== null) {
@@ -202,21 +215,6 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
   React.useEffect(() => {
     return () => clearHoverLeaveTimer();
   }, [clearHoverLeaveTimer]);
-
-  // Clean up speech synthesis when unmounting
-  React.useEffect(() => {
-    return () => {
-      stopSpeaking();
-    };
-  }, []);
-
-  // Automatically cancel speech if user moves away from node and popup closes
-  React.useEffect(() => {
-    if (!isHovered && !isEditingDescription && isSpeakingDescription) {
-      stopSpeaking();
-      setIsSpeakingDescription(false);
-    }
-  }, [isHovered, isEditingDescription, isSpeakingDescription]);
 
   React.useEffect(() => {
     if (!isEditingDescription) {
@@ -231,9 +229,8 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
       }
       clearHoverLeaveTimer();
 
-      if (isSpeakingDescription) {
+      if (isSpeakingThisNode) {
         stopSpeaking();
-        setIsSpeakingDescription(false);
         return;
       }
 
@@ -241,20 +238,16 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
         ? editedDescription
         : node.documentation?.description || node.data?.notes || node.data?.description || '';
 
-      const speechText = cleanTextForSpeech(node.label, textToRead);
-      speakText(speechText, {
-        onStart: () => setIsSpeakingDescription(true),
-        onEnd: () => setIsSpeakingDescription(false),
-        onError: () => setIsSpeakingDescription(false),
-      });
+      speakNodeDescription(node.id, node.label, textToRead);
     },
     [
-      isSpeakingDescription,
+      isSpeakingThisNode,
       isEditingDescription,
       editedDescription,
       node.documentation?.description,
       node.data?.notes,
       node.data?.description,
+      node.id,
       node.label,
       clearHoverLeaveTimer,
     ]
@@ -4229,13 +4222,13 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                     type="button"
                     onClick={handleToggleSpeech}
                     className={`px-1.5 py-0.5 rounded border text-[9px] flex items-center gap-1 transition-all cursor-pointer ${
-                      isSpeakingDescription
+                      isSpeakingThisNode
                         ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 animate-pulse shadow-xs shadow-emerald-500/30'
                         : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
                     }`}
-                    title={isSpeakingDescription ? 'Reading description aloud... Click to stop' : 'Read description aloud (Text-to-Speech)'}
+                    title={isSpeakingThisNode ? 'Reading description aloud... Click to stop' : 'Read description aloud (continues even when mouse leaves)'}
                   >
-                    {isSpeakingDescription ? (
+                    {isSpeakingThisNode ? (
                       <>
                         <VolumeX className="w-2.5 h-2.5 text-emerald-400" />
                         <span className="font-sans font-semibold">Stop</span>
@@ -4265,7 +4258,7 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
             </div>
 
             {/* Speaking active banner */}
-            {isSpeakingDescription && (
+            {isSpeakingThisNode && (
               <div className="flex items-center justify-between gap-1.5 px-2 py-1 mb-2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] animate-in fade-in duration-100">
                 <div className="flex items-center gap-1.5 min-w-0 truncate">
                   <Volume2 className="w-3 h-3 text-emerald-400 animate-bounce shrink-0" />
