@@ -66,7 +66,10 @@ import {
   Italic,
   ArrowLeftRight,
   User,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+import { cleanTextForSpeech, speakText, stopSpeaking, isSpeechSupported } from '../../utils/textToSpeech';
 import { workspaceService } from '../../services/workspaceService';
 import {
   extractImageFileFromDataTransfer,
@@ -157,8 +160,43 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   const [workspaceImages, setWorkspaceImages] = useState<Array<{ filename: string; url: string; size: number }>>([]);
   const [showWorkspaceImagePicker, setShowWorkspaceImagePicker] = useState(false);
   const [isAwaitingInspectorPaste, setIsAwaitingInspectorPaste] = useState(false);
+  const [isSpeakingDocs, setIsSpeakingDocs] = useState(false);
   const inspectorPasteInputRef = React.useRef<HTMLInputElement>(null);
   const stickyDocsTextareaRef = React.useRef<HTMLTextAreaElement>(null);
+
+  // Stop speech when closing or changing nodes
+  React.useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (isSpeakingDocs) {
+      stopSpeaking();
+      setIsSpeakingDocs(false);
+    }
+  }, [selectedNode?.id]);
+
+  const handleToggleSpeechDocs = React.useCallback(() => {
+    if (isSpeakingDocs) {
+      stopSpeaking();
+      setIsSpeakingDocs(false);
+      return;
+    }
+    if (!selectedNode) return;
+    const desc =
+      selectedNode.documentation?.description ||
+      selectedNode.data?.description ||
+      selectedNode.data?.notes ||
+      '';
+    const speechText = cleanTextForSpeech(selectedNode.label, desc);
+    speakText(speechText, {
+      onStart: () => setIsSpeakingDocs(true),
+      onEnd: () => setIsSpeakingDocs(false),
+      onError: () => setIsSpeakingDocs(false),
+    });
+  }, [isSpeakingDocs, selectedNode]);
 
   const handleApplyInspectorStickyWordColor = React.useCallback(
     (colorKey: string | null) => {
@@ -3957,9 +3995,37 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
               <label className={`text-[10px] uppercase font-mono ${isDark ? 'text-slate-400' : 'text-slate-700 font-bold'}`}>
                 Documentation &amp; Specifications
               </label>
-              <span className={`text-[9px] font-mono ${isDark ? 'text-blue-400/80' : 'text-blue-700 font-medium'}`}>
-                Supports @type name: val
-              </span>
+              <div className="flex items-center gap-1.5">
+                {isSpeechSupported() && (
+                  <button
+                    type="button"
+                    onClick={handleToggleSpeechDocs}
+                    className={`px-1.5 py-0.5 rounded border text-[9px] font-mono flex items-center gap-1 transition-all cursor-pointer ${
+                      isSpeakingDocs
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 animate-pulse shadow-xs shadow-emerald-500/30'
+                        : isDark
+                        ? 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
+                        : 'bg-slate-100 hover:bg-slate-200 border-slate-300 text-slate-700'
+                    }`}
+                    title={isSpeakingDocs ? 'Reading description aloud... Click to stop' : 'Read description aloud (Text-to-Speech)'}
+                  >
+                    {isSpeakingDocs ? (
+                      <>
+                        <VolumeX className="w-2.5 h-2.5 text-emerald-400" />
+                        <span>Stop</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-2.5 h-2.5" />
+                        <span>Read</span>
+                      </>
+                    )}
+                  </button>
+                )}
+                <span className={`text-[9px] font-mono ${isDark ? 'text-blue-400/80' : 'text-blue-700 font-medium'}`}>
+                  Supports @type name: val
+                </span>
+              </div>
             </div>
             <textarea
               rows={4}

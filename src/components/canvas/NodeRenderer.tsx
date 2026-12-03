@@ -63,9 +63,12 @@ import {
   Italic,
   Trash2,
   User,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { parseAggregationLines } from '../../utils/descriptionAggregation';
 import { WORD_COLOR_PALETTE, renderColoredText, applyWordColorToText } from '../../utils/coloredText';
+import { cleanTextForSpeech, speakText, stopSpeaking, isSpeechSupported } from '../../utils/textToSpeech';
 import {
   STICKY_FONT_FAMILIES,
   STICKY_FONT_SIZES,
@@ -179,6 +182,7 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
   );
   const [isAwaitingImagePaste, setIsAwaitingImagePaste] = React.useState(false);
   const [imagePasteNotice, setImagePasteNotice] = React.useState<string | null>(null);
+  const [isSpeakingDescription, setIsSpeakingDescription] = React.useState(false);
   const [mouseEntryPos, setMouseEntryPos] = React.useState<{ x: number; y: number } | null>(null);
   const hoverLeaveTimerRef = React.useRef<number | null>(null);
   const popupRef = React.useRef<HTMLDivElement | null>(null);
@@ -199,11 +203,62 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
     return () => clearHoverLeaveTimer();
   }, [clearHoverLeaveTimer]);
 
+  // Clean up speech synthesis when unmounting
+  React.useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
+  // Automatically cancel speech if user moves away from node and popup closes
+  React.useEffect(() => {
+    if (!isHovered && !isEditingDescription && isSpeakingDescription) {
+      stopSpeaking();
+      setIsSpeakingDescription(false);
+    }
+  }, [isHovered, isEditingDescription, isSpeakingDescription]);
+
   React.useEffect(() => {
     if (!isEditingDescription) {
       setEditedDescription(node.documentation?.description || '');
     }
   }, [node.documentation?.description, isEditingDescription]);
+
+  const handleToggleSpeech = React.useCallback(
+    (e?: React.MouseEvent) => {
+      if (e) {
+        e.stopPropagation();
+      }
+      clearHoverLeaveTimer();
+
+      if (isSpeakingDescription) {
+        stopSpeaking();
+        setIsSpeakingDescription(false);
+        return;
+      }
+
+      const textToRead = isEditingDescription
+        ? editedDescription
+        : node.documentation?.description || node.data?.notes || node.data?.description || '';
+
+      const speechText = cleanTextForSpeech(node.label, textToRead);
+      speakText(speechText, {
+        onStart: () => setIsSpeakingDescription(true),
+        onEnd: () => setIsSpeakingDescription(false),
+        onError: () => setIsSpeakingDescription(false),
+      });
+    },
+    [
+      isSpeakingDescription,
+      isEditingDescription,
+      editedDescription,
+      node.documentation?.description,
+      node.data?.notes,
+      node.data?.description,
+      node.label,
+      clearHoverLeaveTimer,
+    ]
+  );
 
   const handleStartEditDescription = React.useCallback(
     (e?: React.MouseEvent) => {
@@ -4166,8 +4221,34 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
             <div className="absolute -bottom-2.5 left-0 right-0 h-2.5 pointer-events-auto" />
 
             <div className="flex items-center justify-between gap-2 font-mono text-[9px] text-sky-400 border-b border-slate-800 pb-1.5 mb-1.5">
-              <span className="font-bold truncate max-w-[165px]">{node.label}</span>
+              <span className="font-bold truncate max-w-[150px]">{node.label}</span>
               <div className="flex items-center gap-1.5 shrink-0">
+                {/* Speaker icon / read aloud button */}
+                {isSpeechSupported() && (
+                  <button
+                    type="button"
+                    onClick={handleToggleSpeech}
+                    className={`px-1.5 py-0.5 rounded border text-[9px] flex items-center gap-1 transition-all cursor-pointer ${
+                      isSpeakingDescription
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-300 animate-pulse shadow-xs shadow-emerald-500/30'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                    title={isSpeakingDescription ? 'Reading description aloud... Click to stop' : 'Read description aloud (Text-to-Speech)'}
+                  >
+                    {isSpeakingDescription ? (
+                      <>
+                        <VolumeX className="w-2.5 h-2.5 text-emerald-400" />
+                        <span className="font-sans font-semibold">Stop</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-2.5 h-2.5 text-slate-300 hover:text-emerald-400" />
+                        <span className="font-sans">Read</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
                 {!isReadOnly && onUpdateDescription && !isEditingDescription && (
                   <button
                     type="button"
@@ -4182,6 +4263,23 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                 <span className="uppercase px-1.5 py-0.5 bg-slate-800 rounded text-slate-300 font-semibold">{node.type}</span>
               </div>
             </div>
+
+            {/* Speaking active banner */}
+            {isSpeakingDescription && (
+              <div className="flex items-center justify-between gap-1.5 px-2 py-1 mb-2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] animate-in fade-in duration-100">
+                <div className="flex items-center gap-1.5 min-w-0 truncate">
+                  <Volume2 className="w-3 h-3 text-emerald-400 animate-bounce shrink-0" />
+                  <span className="font-medium truncate">Reading description aloud...</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleSpeech}
+                  className="text-[9px] font-semibold text-emerald-300 hover:text-white underline cursor-pointer shrink-0"
+                >
+                  Stop
+                </button>
+              </div>
+            )}
 
             {isEditingDescription ? (
               <div className="space-y-2 min-w-[290px] w-[340px] max-w-[400px]">
