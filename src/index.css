@@ -45,6 +45,11 @@ html.dark {
     display: none !important;
   }
 
+  a {
+    text-decoration: none !important;
+    color: inherit !important;
+  }
+
   /* Ensure the workspace print document is visible, properly sized, and paginated */
   #workspace-print-document,
   #workspace-print-root {

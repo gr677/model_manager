@@ -46,6 +46,20 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
 
   const totalDocumentPages = currentPageIndex - 1;
 
+  const getSectionId = (diagramFilename: string, pageId: string) => {
+    const safeFilename = diagramFilename.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safePageId = pageId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `section-${safeFilename}-${safePageId}`;
+  };
+
+  const handleAnchorClick = (e: React.MouseEvent<HTMLAnchorElement>, targetId: string) => {
+    const targetEl = document.getElementById(targetId);
+    if (targetEl) {
+      e.preventDefault();
+      targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   return (
     <div
       id="workspace-print-document"
@@ -125,7 +139,8 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
       {/* 2. TABLE OF CONTENTS */}
       {options.includeTableOfContents && (
         <section
-          className={`print-toc-page p-10 md:p-14 border-b ${
+          id="table-of-contents"
+          className={`print-toc-page scroll-mt-6 p-10 md:p-14 border-b ${
             isLight ? 'border-slate-200' : 'border-slate-800'
           }`}
           style={{
@@ -137,7 +152,7 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
             <div>
               <h2 className="text-2xl font-bold tracking-tight">Table of Contents</h2>
               <p className="text-xs text-slate-500 mt-1">
-                Index of included diagrams and system models in this workspace
+                Index of included diagrams and system models in this workspace (click an item to jump to its page)
               </p>
             </div>
             <span className="text-xs font-mono text-slate-400">
@@ -145,43 +160,65 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
             </span>
           </div>
 
-          <div className="mt-6 divide-y divide-slate-100">
+          <div className={`mt-6 divide-y ${isLight ? 'divide-slate-100' : 'divide-slate-800/80'}`}>
             {selectedPages.map((item, idx) => {
               const targetPageNum = pageNumberMap.get(item.key) || idx + 1;
+              const sectionId = getSectionId(item.diagramFilename, item.pageId);
+
               return (
-                <div
+                <a
                   key={item.key}
-                  className="py-3.5 flex items-baseline justify-between gap-4 text-sm"
+                  href={`#${sectionId}`}
+                  onClick={e => handleAnchorClick(e, sectionId)}
+                  title={`Jump to ${item.pageTitle} (Page ${targetPageNum})`}
+                  className={`toc-item-link group block py-3.5 px-3 -mx-3 rounded-lg transition-colors text-inherit no-underline cursor-pointer ${
+                    isLight ? 'hover:bg-slate-50/90' : 'hover:bg-slate-900/60'
+                  }`}
                 >
-                  <div className="flex items-baseline gap-3 min-w-0">
-                    <span className="font-mono text-xs text-slate-400 shrink-0 w-6">
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <div className="min-w-0">
-                      <span className="font-semibold text-slate-800 mr-2">{item.pageTitle}</span>
-                      <span className="text-xs font-mono text-slate-500 mr-2">
-                        ({item.diagramFilename})
+                  <div className="flex items-baseline justify-between gap-4 text-sm">
+                    <div className="flex items-baseline gap-3 min-w-0">
+                      <span className="toc-num font-mono text-xs text-slate-400 group-hover:text-sky-600 transition-colors shrink-0 w-6">
+                        {String(idx + 1).padStart(2, '0')}
                       </span>
-                      <span className="text-[10px] font-mono uppercase text-sky-700 font-bold bg-sky-50 px-1.5 py-0.5 rounded">
-                        {item.diagramType}
+                      <div className="min-w-0">
+                        <span
+                          className={`toc-title font-semibold group-hover:text-sky-600 transition-colors mr-2 ${
+                            isLight ? 'text-slate-800' : 'text-slate-200'
+                          }`}
+                        >
+                          {item.pageTitle}
+                        </span>
+                        <span className="text-xs font-mono text-slate-500 mr-2">
+                          ({item.diagramFilename})
+                        </span>
+                        <span className="text-[10px] font-mono uppercase text-sky-700 font-bold bg-sky-50 px-1.5 py-0.5 rounded">
+                          {item.diagramType}
+                        </span>
+                        {item.description && (
+                          <p className="text-xs text-slate-500 mt-0.5 truncate max-w-xl">
+                            {item.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-6 shrink-0 font-mono text-xs">
+                      <span className="text-slate-400 hidden sm:inline">
+                        {item.nodeCount} nodes · {item.edgeCount} links
                       </span>
-                      {item.description && (
-                        <p className="text-xs text-slate-500 mt-0.5 truncate max-w-xl">
-                          {item.description}
-                        </p>
-                      )}
+                      <span
+                        className={`toc-page-num font-bold group-hover:text-sky-600 transition-colors w-14 text-right flex items-center justify-end gap-1 ${
+                          isLight ? 'text-slate-700' : 'text-slate-300'
+                        }`}
+                      >
+                        <span>p. {targetPageNum}</span>
+                        <span className="text-sky-500 opacity-0 group-hover:opacity-100 transition-opacity print:hidden text-xs">
+                          →
+                        </span>
+                      </span>
                     </div>
                   </div>
-
-                  <div className="flex items-center gap-6 shrink-0 font-mono text-xs">
-                    <span className="text-slate-400 hidden sm:inline">
-                      {item.nodeCount} nodes · {item.edgeCount} links
-                    </span>
-                    <span className="font-bold text-slate-700 w-8 text-right">
-                      p. {targetPageNum}
-                    </span>
-                  </div>
-                </div>
+                </a>
               );
             })}
           </div>
@@ -192,11 +229,13 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
       {selectedPages.map((item, pageIdx) => {
         const pageNum = pageNumberMap.get(item.key) || pageIdx + 1;
         const pageNodes = item.page.nodes || [];
+        const sectionId = getSectionId(item.diagramFilename, item.pageId);
 
         return (
           <article
             key={item.key}
-            className={`print-diagram-page p-8 md:p-12 mb-8 ${
+            id={sectionId}
+            className={`print-diagram-page scroll-mt-6 p-8 md:p-12 mb-8 ${
               isLight ? 'border-b border-slate-200' : 'border-b border-slate-800'
             }`}
             style={{
@@ -205,14 +244,25 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
             }}
           >
             {/* Page Header */}
-            {options.includePageHeaderFooter && (
+            {options.includePageHeaderFooter ? (
               <header className="flex items-center justify-between pb-3 mb-6 border-b border-slate-200 text-xs font-mono text-slate-500">
                 <div className="flex items-center gap-2 truncate">
                   <span className="font-bold text-slate-800">{options.workspaceName}</span>
                   <span aria-hidden="true">/</span>
                   <span className="truncate">{item.diagramFilename}</span>
                 </div>
-                <div className="flex items-center gap-3 shrink-0">
+                <div className="flex items-center gap-4 shrink-0">
+                  {options.includeTableOfContents && (
+                    <a
+                      href="#table-of-contents"
+                      onClick={e => handleAnchorClick(e, 'table-of-contents')}
+                      className="back-to-toc-btn print:hidden text-slate-400 hover:text-sky-600 transition-colors flex items-center gap-1 font-sans text-[11px] no-underline"
+                      title="Return to Table of Contents"
+                    >
+                      <span aria-hidden="true">↑</span>
+                      <span>Contents</span>
+                    </a>
+                  )}
                   <span className="uppercase text-sky-700 font-bold bg-sky-50 px-1.5 py-0.5 rounded">
                     {item.diagramType}
                   </span>
@@ -221,7 +271,19 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
                   </span>
                 </div>
               </header>
-            )}
+            ) : options.includeTableOfContents ? (
+              <div className="flex justify-end pb-3 mb-2 print:hidden">
+                <a
+                  href="#table-of-contents"
+                  onClick={e => handleAnchorClick(e, 'table-of-contents')}
+                  className="back-to-toc-btn text-slate-400 hover:text-sky-600 transition-colors flex items-center gap-1 font-sans text-[11px] no-underline"
+                  title="Return to Table of Contents"
+                >
+                  <span aria-hidden="true">↑</span>
+                  <span>Back to Contents</span>
+                </a>
+              </div>
+            ) : null}
 
             {/* Title & Description */}
             <div className="mb-4">
@@ -375,9 +437,22 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
             {options.includePageHeaderFooter && (
               <footer className="mt-8 pt-4 border-t border-slate-100 flex items-center justify-between text-[10px] font-mono text-slate-400">
                 <span>{options.documentTitle} · Confidential</span>
-                <span>
-                  Page {pageNum} of {totalDocumentPages}
-                </span>
+                <div className="flex items-center gap-4">
+                  {options.includeTableOfContents && (
+                    <a
+                      href="#table-of-contents"
+                      onClick={e => handleAnchorClick(e, 'table-of-contents')}
+                      className="back-to-toc-btn print:hidden text-slate-400 hover:text-sky-600 transition-colors flex items-center gap-1 font-sans text-[11px] no-underline"
+                      title="Return to Table of Contents"
+                    >
+                      <span aria-hidden="true">↑</span>
+                      <span>Back to Contents</span>
+                    </a>
+                  )}
+                  <span>
+                    Page {pageNum} of {totalDocumentPages}
+                  </span>
+                </div>
               </footer>
             )}
           </article>

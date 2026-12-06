@@ -160,6 +160,9 @@ export const WorkspacePrintModal: React.FC<WorkspacePrintModalProps> = ({
       -webkit-print-color-adjust: exact !important;
       print-color-adjust: exact !important;
     }
+    html {
+      scroll-behavior: smooth;
+    }
     html, body {
       background-color: #ffffff !important;
       color: #0f172a !important;
@@ -199,9 +202,39 @@ export const WorkspacePrintModal: React.FC<WorkspacePrintModalProps> = ({
       page-break-inside: avoid !important;
       break-inside: avoid !important;
     }
+    a.toc-item-link {
+      display: block;
+      text-decoration: none !important;
+      color: inherit !important;
+    }
+    a.toc-item-link:hover {
+      background-color: #f8fafc !important;
+    }
+    a.toc-item-link:hover .toc-title,
+    a.toc-item-link:hover .toc-num,
+    a.toc-item-link:hover .toc-page-num {
+      color: #0284c7 !important;
+    }
+    .back-to-toc-btn {
+      text-decoration: none !important;
+      color: #94a3b8 !important;
+      transition: color 0.15s ease;
+    }
+    .back-to-toc-btn:hover {
+      color: #0284c7 !important;
+    }
     @media print {
-      .no-print {
+      .no-print,
+      .print\\:hidden,
+      .back-to-toc-btn {
         display: none !important;
+      }
+      a {
+        text-decoration: none !important;
+        color: inherit !important;
+      }
+      a.toc-item-link {
+        background-color: transparent !important;
       }
       body {
         padding: 0 !important;
@@ -222,6 +255,24 @@ export const WorkspacePrintModal: React.FC<WorkspacePrintModalProps> = ({
     </div>
   </div>
   ${printDocEl.outerHTML}
+  <script>
+    // Smooth scrolling for Table of Contents and Back to Contents links
+    document.querySelectorAll('a[href^="#"]').forEach(function(anchor) {
+      anchor.addEventListener('click', function(e) {
+        var targetId = this.getAttribute('href').slice(1);
+        var targetEl = document.getElementById(targetId);
+        if (targetEl) {
+          e.preventDefault();
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (history.pushState) {
+            history.pushState(null, '', '#' + targetId);
+          } else {
+            location.hash = '#' + targetId;
+          }
+        }
+      });
+    });
+  </script>
 </body>
 </html>`;
   }, [options]);
@@ -782,7 +833,7 @@ export const WorkspacePrintModal: React.FC<WorkspacePrintModalProps> = ({
             </div>
 
             {/* Scrollable Preview Area */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-8 flex justify-center bg-slate-900/40 print:bg-white print:p-0 print:m-0 print:overflow-visible print:w-full print:block">
+            <div className="flex-1 overflow-y-auto scroll-smooth p-4 sm:p-8 flex justify-center bg-slate-900/40 print:bg-white print:p-0 print:m-0 print:overflow-visible print:w-full print:block">
               <div
                 style={{
                   width: `${Math.round(100 / previewScale)}%`,
