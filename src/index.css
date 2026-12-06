@@ -16,3 +16,59 @@ html:not(.dark) {
 html.dark {
   color-scheme: dark;
 }
+
+/* Workspace Print & PDF Media Styles */
+@media print {
+  @page {
+    size: landscape;
+    margin: 10mm 12mm;
+  }
+
+  html, body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    font-size: 10pt !important;
+    line-height: 1.4 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Hide normal interactive app UI when printing */
+  #root > *:not(#workspace-print-root),
+  header,
+  aside,
+  button,
+  .no-print {
+    display: none !important;
+  }
+
+  /* Show dedicated print container */
+  #workspace-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print-cover-page {
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  .print-toc-page {
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  .print-diagram-page {
+    page-break-before: always !important;
+    break-before: page !important;
+  }
+}

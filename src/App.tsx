@@ -45,6 +45,7 @@ import { GenerateMindmapModal } from './components/modals/GenerateMindmapModal';
 import { GenerateFlowchartModal } from './components/modals/GenerateFlowchartModal';
 import { GenerateC4PythonModal, GeneratedC4ProjectResult } from './components/modals/GenerateC4PythonModal';
 import { UnsavedChangesModal } from './components/modals/UnsavedChangesModal';
+import { WorkspacePrintModal } from './components/modals/WorkspacePrintModal';
 import { ImageLightboxModal } from './components/modals/ImageLightboxModal';
 import { NodeImageAttachment } from './types/diagram';
 import { workspaceService } from './services/workspaceService';
@@ -134,6 +135,7 @@ export default function App() {
   const [isGenerateC4ModalOpen, setIsGenerateC4ModalOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'unsaved'>('idle');
   const [isUnsavedModalOpen, setIsUnsavedModalOpen] = useState(false);
+  const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   // Aggregations Down Right Side State
   const [isAggregationsOpen, setIsAggregationsOpen] = useState(false);
   const [selectedAggregationFields, setSelectedAggregationFields] = useState<string[]>([]);
@@ -2087,12 +2089,15 @@ export default function App() {
     handleUpdateSettings({ ...settings, theme: themeKeys[nextIdx] });
   }, [settings, handleUpdateSettings]);
 
-  // Global Ctrl+S keyboard shortcut to save diagram
+  // Global Ctrl+S (Save) and Ctrl+P (Print/PDF) keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleManualSave();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setIsPrintModalOpen(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -2140,6 +2145,7 @@ export default function App() {
         workspaceSnapshotCount={workspaceSnapshots.length}
         onOpenRestApiModal={() => setIsRestApiModalOpen(true)}
         onOpenOfflineModal={() => setIsOfflineModalOpen(true)}
+        onOpenPrintModal={() => setIsPrintModalOpen(true)}
         onOpenImportSqlModal={() => setIsImportSqlModalOpen(true)}
         onOpenImportLegacyJsonModal={() => setIsImportLegacyJsonModalOpen(true)}
         onOpenGenerateMindmapModal={() => setIsGenerateMindmapModalOpen(true)}
@@ -2977,6 +2983,17 @@ export default function App() {
         onSaveAndContinue={handleSaveAndContinue}
         onDiscardAndContinue={handleDiscardAndContinue}
         onCancel={handleCancelNavigation}
+      />
+
+      {/* Workspace Print & PDF Export Modal */}
+      <WorkspacePrintModal
+        isOpen={isPrintModalOpen}
+        onClose={() => setIsPrintModalOpen(false)}
+        workspace={activeWs}
+        currentDocument={document}
+        currentFilename={activeWs.activeDiagramFilename}
+        activePageId={activePageId}
+        isDark={currentThemeDef.isDark}
       />
 
       {/* Change 2: Image Lightbox Modal to expand attached images to full size */}

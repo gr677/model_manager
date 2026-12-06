@@ -48,6 +48,7 @@ import {
   Fish,
   RotateCw,
   TrendingUp,
+  Printer,
 } from 'lucide-react';
 import { THEMES } from '../../utils/themeConfig';
 import { workspaceService } from '../../services/workspaceService';
@@ -87,6 +88,7 @@ interface AppHeaderProps {
   workspaceSnapshotCount?: number;
   onOpenRestApiModal: () => void;
   onOpenOfflineModal: () => void;
+  onOpenPrintModal?: () => void;
   onChangeRole: (newRole: UserRole) => void;
   onToggleTheme: () => void;
   aggregationGroups?: AggregationGroup[];
@@ -135,6 +137,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   workspaceSnapshotCount,
   onOpenRestApiModal,
   onOpenOfflineModal,
+  onOpenPrintModal,
   onChangeRole,
   onToggleTheme,
   onSwitchDiagram,
@@ -572,6 +575,24 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                   ? 'Click the trash icon on any page to delete it.'
                   : 'At least 1 page is required. Add another page to enable page deletion.'}
               </div>
+
+              {onOpenPrintModal && (
+                <div className={`mt-1 pt-1.5 px-1 border-t ${
+                  isDark ? 'border-slate-800' : 'border-slate-200'
+                }`}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPagesDropdownOpen(false);
+                      onOpenPrintModal();
+                    }}
+                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-blue-600/15 hover:bg-blue-600/25 text-blue-400 hover:text-blue-300 font-semibold text-[11px] transition-colors cursor-pointer"
+                  >
+                    <Printer className="w-3 h-3" />
+                    <span>Print / Export Selected Pages...</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -930,6 +951,23 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
           <span>Diagram Types (19)</span>
         </button>
 
+        {/* Dedicated Print & PDF Export Button */}
+        {onOpenPrintModal && (
+          <button
+            type="button"
+            onClick={onOpenPrintModal}
+            className={`flex items-center gap-1.5 px-2.5 py-1.5 border rounded-lg text-xs font-medium cursor-pointer transition-colors shadow-xs ${
+              isDark
+                ? 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-200 hover:text-white'
+                : 'bg-white hover:bg-slate-100 border-slate-300 text-slate-700'
+            }`}
+            title="Print & Export Workspace (PDF / Printer) with page selection and formatting options"
+          >
+            <Printer className="w-3.5 h-3.5 text-blue-400" />
+            <span className="hidden sm:inline">Print / PDF</span>
+          </button>
+        )}
+
         {/* Consolidated Tools & Extensions Dropdown */}
         <div className="relative">
           <button
@@ -1024,6 +1062,28 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                   </div>
                   <span className="text-[9px] font-mono px-1.5 py-0.2 bg-emerald-500/10 text-emerald-400 rounded">
                     DIFF
+                  </span>
+                </button>
+              )}
+
+              {/* Print & Export Workspace */}
+              {onOpenPrintModal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsToolsDropdownOpen(false);
+                    onOpenPrintModal();
+                  }}
+                  className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
+                    isDark ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Printer className="w-3.5 h-3.5 text-blue-400" />
+                    <span>Print &amp; Export (PDF)</span>
+                  </div>
+                  <span className="text-[9px] font-mono px-1.5 py-0.2 bg-blue-500/15 text-blue-400 rounded">
+                    PRINT
                   </span>
                 </button>
               )}
