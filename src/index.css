@@ -36,23 +36,26 @@ html.dark {
     print-color-adjust: exact !important;
   }
 
-  /* Hide normal interactive app UI when printing */
-  #root > *:not(#workspace-print-root),
+  /* Hide navigation, sidebars, and non-printable elements */
   header,
   aside,
   button,
-  .no-print {
+  .no-print,
+  .print\:hidden {
     display: none !important;
   }
 
-  /* Show dedicated print container */
+  /* Ensure the workspace print document is visible, properly sized, and paginated */
+  #workspace-print-document,
   #workspace-print-root {
     display: block !important;
     position: static !important;
     width: 100% !important;
+    max-width: 100% !important;
     height: auto !important;
     overflow: visible !important;
     background: #ffffff !important;
+    color: #0f172a !important;
     padding: 0 !important;
     margin: 0 !important;
   }

@@ -130,67 +130,162 @@ export const WorkspacePrintModal: React.FC<WorkspacePrintModalProps> = ({
     }
   }, [allPages, activePageId, currentFilename]);
 
-  // Direct print trigger using window.print()
-  const handleTriggerPrint = useCallback(() => {
-    // Add print-ready marker class on body so print stylesheet shows the print document
-    document.body.classList.add('is-printing-workspace');
-    window.print();
-    // Remove class on next tick or after print dialog closes
-    window.setTimeout(() => {
-      document.body.classList.remove('is-printing-workspace');
-    }, 1000);
-  }, []);
-
-  // Download Standalone HTML report
-  const handleDownloadHtmlReport = useCallback(() => {
+  // Generates a complete, self-contained HTML document with all styles and fonts embedded
+  const buildFullHtmlReport = useCallback(() => {
     const printDocEl = document.getElementById('workspace-print-document');
-    if (!printDocEl) return;
+    if (!printDocEl) return null;
 
-    const htmlContent = `<!DOCTYPE html>
+    // Collect all stylesheets and font definitions from the main document
+    let headStyles = '';
+    document.querySelectorAll('style, link[rel="stylesheet"]').forEach(el => {
+      headStyles += el.outerHTML + '\n';
+    });
+
+    const isLandscape = options.pageOrientation === 'landscape';
+
+    return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <title>${options.documentTitle} - ${options.workspaceName}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  ${headStyles}
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap');
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
+    @page {
+      size: ${isLandscape ? 'landscape' : 'portrait'};
+      margin: 10mm 12mm;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      background-color: #ffffff !important;
+      color: #0f172a !important;
       font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-      background: #f8fafc;
-      color: #0f172a;
-      line-height: 1.5;
-      padding: 24px;
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 100% !important;
+      height: auto !important;
+      min-height: auto !important;
+      overflow: visible !important;
     }
     #workspace-print-document {
-      max-width: 1100px;
-      margin: 0 auto;
-      background: #ffffff;
-      box-shadow: 0 4px 20px rgba(0,0,0,0.08);
-      border-radius: 12px;
-      overflow: hidden;
+      width: 100% !important;
+      max-width: 100% !important;
+      margin: 0 auto !important;
+      background: #ffffff !important;
+      display: block !important;
+      box-shadow: none !important;
+      border-radius: 0 !important;
     }
-    table { border-collapse: collapse; width: 100%; }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+    }
+    .print-cover-page {
+      page-break-after: always !important;
+      break-after: page !important;
+      min-height: 90vh !important;
+    }
+    .print-toc-page {
+      page-break-after: always !important;
+      break-after: page !important;
+    }
+    .print-diagram-page {
+      page-break-before: always !important;
+      break-before: page !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+    }
     @media print {
-      body { background: #fff !important; padding: 0 !important; }
-      #workspace-print-document { box-shadow: none !important; border-radius: 0 !important; max-width: 100% !important; }
-      .no-print { display: none !important; }
-      article, section { page-break-after: always; break-after: page; }
+      .no-print {
+        display: none !important;
+      }
+      body {
+        padding: 0 !important;
+      }
     }
   </style>
 </head>
 <body>
-  <div class="no-print" style="max-width: 1100px; margin: 0 auto 16px auto; display: flex; justify-content: space-between; align-items: center;">
-    <h3 style="font-size: 14px; font-weight: 700; color: #475569;">OmniMind Workspace Report: ${options.workspaceName}</h3>
-    <button onclick="window.print()" style="padding: 8px 16px; background: #0284c7; color: white; border: none; border-radius: 6px; font-weight: 600; cursor: pointer;">
-      Print / Save to PDF
-    </button>
+  <div class="no-print" style="position: sticky; top: 0; z-index: 100; background: #0f172a; color: white; padding: 12px 24px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 4px 12px rgba(0,0,0,0.15);">
+    <div style="font-size: 13px; font-weight: 600;">
+      <span>OmniMind Workspace Report: <strong>${options.workspaceName}</strong></span>
+      <span style="opacity: 0.6; margin-left: 8px;">(${options.selectedPageKeys.length} pages)</span>
+    </div>
+    <div style="display: flex; gap: 8px;">
+      <button onclick="window.print()" style="padding: 7px 16px; background: #2563eb; color: white; border: none; border-radius: 6px; font-weight: 600; font-size: 12px; cursor: pointer;">
+        Print / Save to PDF
+      </button>
+    </div>
   </div>
   ${printDocEl.outerHTML}
 </body>
 </html>`;
+  }, [options]);
 
-    const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+  // Reliable print trigger using an isolated hidden iframe with all styles
+  const handleTriggerPrint = useCallback(() => {
+    const fullHtml = buildFullHtmlReport();
+    if (!fullHtml) {
+      window.print();
+      return;
+    }
+
+    // Clean up any existing print iframe
+    const oldIframe = document.getElementById('omnimind-print-frame');
+    if (oldIframe) {
+      oldIframe.remove();
+    }
+
+    const iframe = document.createElement('iframe');
+    iframe.id = 'omnimind-print-frame';
+    iframe.style.position = 'fixed';
+    iframe.style.top = '0';
+    iframe.style.left = '-9999px';
+    iframe.style.width = '1024px';
+    iframe.style.height = '768px';
+    iframe.style.border = '0';
+    iframe.style.visibility = 'hidden';
+
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      window.print();
+      return;
+    }
+
+    doc.open();
+    doc.write(fullHtml);
+    doc.close();
+
+    const doPrint = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch (err) {
+        console.warn('Iframe print error, falling back to window.print():', err);
+        window.print();
+      }
+    };
+
+    if (doc.readyState === 'complete') {
+      setTimeout(doPrint, 250);
+    } else {
+      iframe.onload = () => setTimeout(doPrint, 250);
+      setTimeout(doPrint, 600);
+    }
+  }, [buildFullHtmlReport]);
+
+  // Download Standalone HTML report
+  const handleDownloadHtmlReport = useCallback(() => {
+    const fullHtml = buildFullHtmlReport();
+    if (!fullHtml) return;
+
+    const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -199,7 +294,7 @@ export const WorkspacePrintModal: React.FC<WorkspacePrintModalProps> = ({
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-  }, [options.documentTitle, options.workspaceName]);
+  }, [buildFullHtmlReport, options.workspaceName]);
 
   if (!isOpen) return null;
 
