@@ -10,6 +10,8 @@ import {
 } from '../../utils/workspacePrintData';
 import { PrintableDiagramSvg } from './PrintableDiagramSvg';
 import { stripWordColorMarkup } from '../../utils/coloredText';
+import { renderStickyNoteContent } from '../../utils/stickyTableParser';
+import { resolveStickyFont } from '../../utils/stickyNoteFonts';
 
 interface PrintDocumentViewProps {
   options: WorkspacePrintOptions;
@@ -426,7 +428,14 @@ export const PrintDocumentView: React.FC<PrintDocumentViewProps> = ({
                           <span>On: <strong>{nodeLabel}</strong></span>
                           <span>{sn.author || 'Author'}</span>
                         </div>
-                        <p className="leading-relaxed">{stripWordColorMarkup(sn.text)}</p>
+                        <div className="leading-relaxed">
+                          {renderStickyNoteContent(sn.text, {
+                            fontConfig: resolveStickyFont(undefined, undefined),
+                            strokeColor: '#eab308',
+                            textColor: '#713f12',
+                            variant: 'sticky',
+                          })}
+                        </div>
                       </div>
                     ))}
                 </div>

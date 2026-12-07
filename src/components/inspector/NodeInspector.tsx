@@ -68,6 +68,7 @@ import {
   User,
   Volume2,
   VolumeX,
+  Table as TableIcon,
 } from 'lucide-react';
 import {
   speechManager,
@@ -87,6 +88,12 @@ import {
   STICKY_FONT_SIZES,
   resolveStickyFont,
 } from '../../utils/stickyNoteFonts';
+import {
+  renderStickyNoteContent,
+  insertTableIntoText,
+  scanTablesInText,
+} from '../../utils/stickyTableParser';
+import { StickyTableTools } from '../canvas/StickyTableTools';
 import { scriptEvaluationService } from '../../services/scriptEvaluationService';
 import { THEMES } from '../../utils/themeConfig';
 import { getDefaultConnectorStyleForDiagram, CONNECTOR_STYLE_OPTIONS } from '../../utils/diagramConnectorConfig';
@@ -169,6 +176,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   const [speechState, setSpeechState] = useState<ActiveSpeechState>(() => speechManager.getState());
   const inspectorPasteInputRef = React.useRef<HTMLInputElement>(null);
   const stickyDocsTextareaRef = React.useRef<HTMLTextAreaElement>(null);
+  const [showInspectorTableTools, setShowInspectorTableTools] = useState(false);
 
   React.useEffect(() => {
     return speechManager.subscribe(setSpeechState);
@@ -1954,6 +1962,100 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     isDark ? 'bg-slate-950 border-slate-800 text-slate-100' : 'bg-white border-amber-300 text-slate-900 shadow-2xs'
                   }`}
                 />
+
+                {/* Table Quick Insert & Formatting */}
+                {!isReadOnly && (
+                  <div className={`mt-2 pt-2 border-t ${isDark ? 'border-amber-500/20' : 'border-amber-200'} space-y-1.5`}>
+                    <div className="flex items-center justify-between">
+                      <span className={`text-[10px] uppercase font-mono font-bold flex items-center gap-1 ${
+                        isDark ? 'text-amber-300' : 'text-amber-900'
+                      }`}>
+                        <TableIcon className="w-3 h-3 text-amber-500" />
+                        <span>Tables &amp; Formats</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowInspectorTableTools(v => !v)}
+                        className={`px-2 py-0.5 rounded text-[9.5px] font-semibold flex items-center gap-1 cursor-pointer transition-colors border ${
+                          showInspectorTableTools
+                            ? 'bg-amber-500 text-slate-950 border-amber-600'
+                            : isDark
+                            ? 'bg-slate-850 border-slate-700 text-slate-300 hover:text-white'
+                            : 'bg-amber-100 border-amber-300 text-amber-900 hover:bg-amber-200'
+                        }`}
+                      >
+                        <span>{showInspectorTableTools ? 'Hide Formatter' : 'Table Formatter'}</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      {[
+                        { label: '+ Status Table', type: 'status' as const },
+                        { label: '+ Metrics', type: 'metrics' as const },
+                        { label: '+ Pricing', type: 'pricing' as const },
+                        { label: '+ 2x2 Grid', type: 'blank' as const },
+                      ].map(t => (
+                        <button
+                          key={t.type}
+                          type="button"
+                          onClick={() => {
+                            const curDesc = selectedNode.documentation?.description || '';
+                            const textarea = stickyDocsTextareaRef.current;
+                            const selStart = textarea?.selectionStart ?? curDesc.length;
+                            const selEnd = textarea?.selectionEnd ?? curDesc.length;
+                            const { nextText } = insertTableIntoText(curDesc, selStart, selEnd, t.type);
+
+                            const currentDocs = selectedNode.documentation || {
+                              description: '',
+                              tags: ['Notes'],
+                              status: 'draft',
+                            };
+                            onUpdateNode({
+                              ...selectedNode,
+                              documentation: { ...currentDocs, description: nextText },
+                              ...(selectedNode.data?.description !== undefined
+                                ? { data: { ...selectedNode.data, description: nextText } }
+                                : {}),
+                            });
+                          }}
+                          className={`px-1.5 py-0.5 text-[9px] font-mono rounded flex items-center gap-0.5 transition-colors cursor-pointer border ${
+                            isDark
+                              ? 'bg-amber-950/40 hover:bg-amber-900/60 text-amber-300 border-amber-800/60'
+                              : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+                          }`}
+                        >
+                          <Plus className="w-2.5 h-2.5" />
+                          <span>{t.label}</span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {showInspectorTableTools && (
+                      <div className="pt-1.5">
+                        <StickyTableTools
+                          currentText={selectedNode.documentation?.description || ''}
+                          cursorStart={stickyDocsTextareaRef.current?.selectionStart ?? 0}
+                          cursorEnd={stickyDocsTextareaRef.current?.selectionEnd ?? 0}
+                          onUpdateText={nextText => {
+                            const currentDocs = selectedNode.documentation || {
+                              description: '',
+                              tags: ['Notes'],
+                              status: 'draft',
+                            };
+                            onUpdateNode({
+                              ...selectedNode,
+                              documentation: { ...currentDocs, description: nextText },
+                              ...(selectedNode.data?.description !== undefined
+                                ? { data: { ...selectedNode.data, description: nextText } }
+                                : {}),
+                            });
+                          }}
+                          isDark={isDark}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -4119,6 +4221,23 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   <Calendar className="w-2.5 h-2.5" />
                   + @date
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = selectedNode.documentation?.description || '';
+                    const { nextText } = insertTableIntoText(current, current.length, current.length, 'status');
+                    updateDocs({ description: nextText });
+                  }}
+                  className={`px-1.5 py-0.5 text-[9px] font-mono rounded flex items-center gap-1 transition-colors cursor-pointer ${
+                    isDark
+                      ? 'bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-800/60'
+                      : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-medium'
+                  }`}
+                  title="Insert structured markdown table into description"
+                >
+                  <TableIcon className="w-2.5 h-2.5" />
+                  + Table
+                </button>
               </div>
             )}
 
@@ -4229,7 +4348,14 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                         </button>
                       )}
                     </div>
-                    <p className="text-xs font-medium leading-relaxed">{note.text}</p>
+                    <div className="text-xs font-medium leading-relaxed">
+                      {renderStickyNoteContent(note.text, {
+                        fontConfig: resolveStickyFont(undefined, undefined),
+                        strokeColor: note.color === 'yellow' ? '#eab308' : '#0ea5e9',
+                        textColor: note.color === 'yellow' ? '#713f12' : '#0c4a6e',
+                        variant: 'sticky',
+                      })}
+                    </div>
                   </div>
                 );
               })}

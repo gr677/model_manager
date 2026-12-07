@@ -14,6 +14,8 @@ import {
 } from '../../utils/edgeRouting';
 import { calculatePageBoundingBox } from '../../utils/workspacePrintData';
 import { stripWordColorMarkup } from '../../utils/coloredText';
+import { renderStickyNoteContent } from '../../utils/stickyTableParser';
+import { resolveStickyFont } from '../../utils/stickyNoteFonts';
 
 interface PrintableDiagramSvgProps {
   page: DiagramPage;
@@ -293,20 +295,25 @@ const PrintableNodeElement: React.FC<PrintableNodeElementProps> = ({ node, isLig
         >
           {cleanLabel.slice(0, 30)}
         </text>
-        {cleanBody && (
+        {bodyText && (
           <foreignObject x={10} y={28} width={w - 20} height={h - 35}>
             <div
               style={{
                 fontSize: '10px',
                 lineHeight: 1.35,
                 color: np.text,
-                fontFamily: 'sans-serif',
+                fontFamily: resolveStickyFont(node.style, node.data).cssFamily,
                 overflow: 'hidden',
                 maxHeight: `${h - 38}px`,
                 wordBreak: 'break-word',
               }}
             >
-              {cleanBody}
+              {renderStickyNoteContent(bodyText, {
+                fontConfig: resolveStickyFont(node.style, node.data),
+                strokeColor: np.border,
+                textColor: np.text,
+                variant: 'sticky',
+              })}
             </div>
           </foreignObject>
         )}

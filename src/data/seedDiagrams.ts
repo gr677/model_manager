@@ -99,13 +99,18 @@ export const initialDiagramDocument: DiagramDocument = {
         {
           id: 'ff-sticky',
           type: 'sticky-note',
-          label: 'Universal Freeform Notice:\nNo rules enforced here! Feel free to mix databases, workflows, Gantt milestones, and industrial ICOM arrows together.',
-          x: 820,
-          y: 100,
-          width: 220,
-          height: 140,
+          label: 'Architecture Status Memo',
+          x: 800,
+          y: 85,
+          width: 250,
+          height: 180,
           style: { fill: '#fef08a', stroke: '#facc15', strokeWidth: 1, textColor: '#713f12', rounded: 4 },
           data: { color: 'yellow', author: 'OmniModel Studio' },
+          documentation: {
+            description: "[table:borders=grid,striped=true,density=compact,header=shaded]\n| Component | Protocol | Status |\n| :--- | :---: | ---: |\n| Event Bus | gRPC | [c:green]Active[/c] |\n| Auth Proxy | HTTPS | [c:blue]Ready[/c] |\n| State Store | TCP/TLS | [c:amber]Syncing[/c] |",
+            tags: ['Freeform', 'Notice'],
+            status: 'approved',
+          },
         },
         {
           id: 'ff-gantt',

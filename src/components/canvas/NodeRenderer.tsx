@@ -85,6 +85,8 @@ import {
   getStickyFontSize,
   resolveStickyFont,
 } from '../../utils/stickyNoteFonts';
+import { renderStickyNoteContent } from '../../utils/stickyTableParser';
+import { StickyTableTools } from './StickyTableTools';
 import { workspaceService } from '../../services/workspaceService';
 import { scriptEvaluationService } from '../../services/scriptEvaluationService';
 import { getNodeBackgroundStyle, getDarkerShade } from '../../utils/colorUtils';
@@ -334,6 +336,7 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
         else if (titleChanged) onUpdateLabel?.(node.id, nextTitle);
       }
     }
+    setShowStickyTableMenu(false);
     setIsEditingStickyNote(false);
   }, [
     editedStickyTitle,
@@ -353,6 +356,7 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
     setEditedStickyBody(
       node.documentation?.description ?? node.data?.notes ?? node.data?.description ?? ''
     );
+    setShowStickyTableMenu(false);
     setIsEditingStickyNote(false);
   }, [node.label, node.documentation?.description, node.data?.notes, node.data?.description]);
 
@@ -381,6 +385,8 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
 
   const [showStickyFontMenu, setShowStickyFontMenu] = React.useState(false);
   const stickyFontMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const [showStickyTableMenu, setShowStickyTableMenu] = React.useState(false);
+  const stickyTableMenuRef = React.useRef<HTMLDivElement | null>(null);
 
   const handleUpdateStickyFontStyle = React.useCallback(
     (updates: {
@@ -427,9 +433,25 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
   }, [showStickyFontMenu]);
 
   React.useEffect(() => {
+    if (!showStickyTableMenu) return;
+    const handleOutsideStickyTableMenu = (ev: MouseEvent) => {
+      if (stickyTableMenuRef.current && !stickyTableMenuRef.current.contains(ev.target as Node)) {
+        setShowStickyTableMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutsideStickyTableMenu);
+    return () => window.removeEventListener('mousedown', handleOutsideStickyTableMenu);
+  }, [showStickyTableMenu]);
+
+  React.useEffect(() => {
     if (!isEditingStickyNote) return;
     const handleOutsideStickyMouseDown = (ev: MouseEvent) => {
+      // Don't close if interacting with the table menu
+      if (stickyTableMenuRef.current && stickyTableMenuRef.current.contains(ev.target as Node)) {
+        return;
+      }
       if (stickyNoteContainerRef.current && !stickyNoteContainerRef.current.contains(ev.target as Node)) {
+        setShowStickyTableMenu(false);
         handleSaveStickyNote();
       }
     };
@@ -2039,16 +2061,32 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                   </div>
                 )}
                 {!isReadOnly && !isEditingStickyNote && (
-                  <button
-                    type="button"
-                    onClick={handleStartEditStickyNote}
-                    className={`p-0.5 rounded transition-opacity cursor-pointer ${
-                      isSelected ? 'opacity-90' : 'opacity-0 group-hover/sticky:opacity-90'
-                    } hover:bg-black/10`}
-                    title="Edit note directly inside sticky note"
-                  >
-                    <Pencil className="w-2.5 h-2.5" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        handleStartEditStickyNote();
+                        setShowStickyTableMenu(true);
+                      }}
+                      className={`p-0.5 rounded transition-opacity cursor-pointer ${
+                        isSelected ? 'opacity-90' : 'opacity-0 group-hover/sticky:opacity-90'
+                      } hover:bg-black/10`}
+                      title="Insert or format tables in sticky note"
+                    >
+                      <Table className="w-2.5 h-2.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartEditStickyNote}
+                      className={`p-0.5 rounded transition-opacity cursor-pointer ${
+                        isSelected ? 'opacity-90' : 'opacity-0 group-hover/sticky:opacity-90'
+                      } hover:bg-black/10`}
+                      title="Edit note directly inside sticky note"
+                    >
+                      <Pencil className="w-2.5 h-2.5" />
+                    </button>
+                  </>
                 )}
                 {node.documentation?.status && (
                   <span className="text-[9px] uppercase font-mono opacity-70">
@@ -2159,6 +2197,58 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                     >
                       I
                     </button>
+                  </div>
+
+                  {/* Table Formatter & Insert Menu */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onMouseDown={e => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onClick={e => {
+                        e.stopPropagation();
+                        setShowStickyTableMenu(v => !v);
+                      }}
+                      className={`px-1.5 py-0.5 rounded text-[8.5px] font-semibold flex items-center gap-1 cursor-pointer transition-colors border ${
+                        showStickyTableMenu
+                          ? 'bg-amber-500 text-slate-950 border-amber-600 shadow-xs'
+                          : 'bg-black/10 hover:bg-black/20 border-black/15 text-inherit'
+                      }`}
+                      title="Insert or format markdown tables in sticky note"
+                    >
+                      <Table className="w-2.5 h-2.5" />
+                      <span>Table</span>
+                    </button>
+                    {showStickyTableMenu && (
+                      <div
+                        ref={stickyTableMenuRef}
+                        className="absolute left-0 top-full mt-1.5 z-50 animate-in fade-in zoom-in-95 duration-100"
+                        onClick={e => e.stopPropagation()}
+                        onMouseDown={e => e.stopPropagation()}
+                      >
+                        <StickyTableTools
+                          currentText={editedStickyBody}
+                          cursorStart={stickyBodyTextareaRef.current?.selectionStart ?? editedStickyBody.length}
+                          cursorEnd={stickyBodyTextareaRef.current?.selectionEnd ?? editedStickyBody.length}
+                          onUpdateText={(nextText, newCursorPos) => {
+                            setEditedStickyBody(nextText);
+                            if (newCursorPos !== undefined) {
+                              window.requestAnimationFrame(() => {
+                                const el = stickyBodyTextareaRef.current;
+                                if (el) {
+                                  el.focus();
+                                  el.setSelectionRange(newCursorPos, newCursorPos);
+                                }
+                              });
+                            }
+                          }}
+                          onClose={() => setShowStickyTableMenu(false)}
+                          isDark={true}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {/* Word color swatches */}
@@ -2283,7 +2373,12 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                       fontStyle: fontConfig.isItalic ? 'italic' : 'normal',
                     }}
                   >
-                    {renderColoredText(combinedDocsNotes, 'sticky')}
+                    {renderStickyNoteContent(combinedDocsNotes, {
+                      fontConfig,
+                      strokeColor: stroke,
+                      textColor,
+                      variant: 'sticky',
+                    })}
                   </div>
                 ) : !node.label ? (
                   <div className="text-[10px] italic opacity-60">
@@ -4338,7 +4433,13 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                     : ''
                 }`}
               >
-                {renderColoredText(node.documentation.description, 'dark')}
+                {renderStickyNoteContent(node.documentation.description, {
+                  fontConfig: resolveStickyFont(undefined, undefined),
+                  strokeColor: '#38bdf8',
+                  textColor: '#cbd5e1',
+                  isDark: true,
+                  variant: 'dark',
+                })}
               </div>
             ) : !isReadOnly && onUpdateDescription ? (
               <button
