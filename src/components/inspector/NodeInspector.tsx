@@ -69,6 +69,7 @@ import {
   Volume2,
   VolumeX,
   Table as TableIcon,
+  Workflow,
 } from 'lucide-react';
 import {
   speechManager,
@@ -104,6 +105,9 @@ import {
 } from '../../utils/colorUtils';
 import {
   NODE_ANCHOR_DEFINITIONS,
+  ALL_ANCHOR_DEFINITIONS,
+  getNodeAnchorDefinitions,
+  getAnchorLabel,
   NodeAnchor,
   getNodeAnchorCoords,
   isSequenceVerticalNode,
@@ -790,22 +794,31 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
                   }`}
                 />
-              ) : (
-                <select
-                  disabled={isReadOnly}
-                  value={selectedEdge.sourceAnchor || 'bottom'}
-                  onChange={e => onUpdateEdge?.({ ...selectedEdge, sourceAnchor: e.target.value as NodeAnchor })}
-                  className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
-                    themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
-                  }`}
-                >
-                  {NODE_ANCHOR_DEFINITIONS.map(def => (
-                    <option key={def.id} value={def.id}>
-                      {def.label}
-                    </option>
-                  ))}
-                </select>
-              )}
+              ) : (() => {
+                const sourceAnchorDefs = sourceNode ? getNodeAnchorDefinitions(sourceNode) : NODE_ANCHOR_DEFINITIONS;
+                const hasCurrentSourceAnchor = sourceAnchorDefs.some(d => d.id === selectedEdge.sourceAnchor);
+                return (
+                  <select
+                    disabled={isReadOnly}
+                    value={selectedEdge.sourceAnchor || 'bottom'}
+                    onChange={e => onUpdateEdge?.({ ...selectedEdge, sourceAnchor: e.target.value as NodeAnchor })}
+                    className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
+                      themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                    }`}
+                  >
+                    {sourceAnchorDefs.map(def => (
+                      <option key={def.id} value={def.id}>
+                        {def.label}
+                      </option>
+                    ))}
+                    {selectedEdge.sourceAnchor && !hasCurrentSourceAnchor && (
+                      <option value={selectedEdge.sourceAnchor}>
+                        {getAnchorLabel(selectedEdge.sourceAnchor)}
+                      </option>
+                    )}
+                  </select>
+                );
+              })()}
             </div>
             <div>
               <label className={`text-[10px] uppercase font-mono font-bold block mb-1.5 ${themeDef.textMutedClass}`}>
@@ -831,22 +844,31 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
                   }`}
                 />
-              ) : (
-                <select
-                  disabled={isReadOnly}
-                  value={selectedEdge.targetAnchor || 'top'}
-                  onChange={e => onUpdateEdge?.({ ...selectedEdge, targetAnchor: e.target.value as NodeAnchor })}
-                  className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
-                    themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
-                  }`}
-                >
-                  {NODE_ANCHOR_DEFINITIONS.map(def => (
-                    <option key={def.id} value={def.id}>
-                      {def.label}
-                    </option>
-                  ))}
-                </select>
-              )}
+              ) : (() => {
+                const targetAnchorDefs = targetNode ? getNodeAnchorDefinitions(targetNode) : NODE_ANCHOR_DEFINITIONS;
+                const hasCurrentTargetAnchor = targetAnchorDefs.some(d => d.id === selectedEdge.targetAnchor);
+                return (
+                  <select
+                    disabled={isReadOnly}
+                    value={selectedEdge.targetAnchor || 'top'}
+                    onChange={e => onUpdateEdge?.({ ...selectedEdge, targetAnchor: e.target.value as NodeAnchor })}
+                    className={`w-full p-2 rounded-lg border text-xs focus:outline-none focus:border-blue-500 font-mono ${
+                      themeDef.isDark ? 'bg-slate-950 border-slate-800 text-slate-200' : 'bg-white border-slate-200 text-slate-800'
+                    }`}
+                  >
+                    {targetAnchorDefs.map(def => (
+                      <option key={def.id} value={def.id}>
+                        {def.label}
+                      </option>
+                    ))}
+                    {selectedEdge.targetAnchor && !hasCurrentTargetAnchor && (
+                      <option value={selectedEdge.targetAnchor}>
+                        {getAnchorLabel(selectedEdge.targetAnchor)}
+                      </option>
+                    )}
+                  </select>
+                );
+              })()}
             </div>
           </div>
 
@@ -2528,6 +2550,100 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Connection Points Density (Standard 12 vs Doubled 24) */}
+            <div className="pt-2 border-t border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] text-slate-400">
+                <span className="flex items-center gap-1.5 font-semibold text-slate-300">
+                  <Workflow className="w-3.5 h-3.5 text-indigo-400" />
+                  Connection Points
+                </span>
+                <span className="font-mono text-indigo-400 text-[10px]">
+                  {selectedNode.data?.anchorDensity === 'doubled'
+                    ? '24 points (6 / side)'
+                    : '12 points (3 / side)'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  disabled={isReadOnly}
+                  onClick={() => {
+                    onUpdateNode({
+                      ...selectedNode,
+                      data: {
+                        ...selectedNode.data,
+                        anchorDensity: 'standard',
+                      },
+                    });
+                  }}
+                  className={`py-1.5 px-2 rounded-lg border text-left transition-all cursor-pointer flex flex-col gap-0.5 ${
+                    selectedNode.data?.anchorDensity !== 'doubled'
+                      ? 'bg-indigo-600/20 text-indigo-200 border-indigo-500/50 shadow-xs ring-1 ring-indigo-500/30'
+                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold">Standard</span>
+                    {selectedNode.data?.anchorDensity !== 'doubled' && (
+                      <Check className="w-3 h-3 text-indigo-400" />
+                    )}
+                  </div>
+                  <span className="text-[9px] text-slate-400">12 points (3 / side)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isReadOnly}
+                  onClick={() => {
+                    onUpdateNode({
+                      ...selectedNode,
+                      data: {
+                        ...selectedNode.data,
+                        anchorDensity: 'doubled',
+                      },
+                    });
+                  }}
+                  className={`py-1.5 px-2 rounded-lg border text-left transition-all cursor-pointer flex flex-col gap-0.5 ${
+                    selectedNode.data?.anchorDensity === 'doubled'
+                      ? 'bg-indigo-600/20 text-indigo-200 border-indigo-500/50 shadow-xs ring-1 ring-indigo-500/30'
+                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold">Doubled</span>
+                    {selectedNode.data?.anchorDensity === 'doubled' && (
+                      <Check className="w-3 h-3 text-indigo-400" />
+                    )}
+                  </div>
+                  <span className="text-[9px] text-slate-400">24 points (6 / side)</span>
+                </button>
+              </div>
+
+              {/* 1-click batch option to apply to all nodes in current diagram */}
+              {onUpdateNodes && currentPage.nodes.length > 1 && (
+                <div className="flex justify-end pt-0.5">
+                  <button
+                    type="button"
+                    disabled={isReadOnly}
+                    onClick={() => {
+                      const newDensity = selectedNode.data?.anchorDensity === 'doubled' ? 'doubled' : 'standard';
+                      const updatedAll = currentPage.nodes.map(n => ({
+                        ...n,
+                        data: {
+                          ...n.data,
+                          anchorDensity: newDensity,
+                        },
+                      }));
+                      onUpdateNodes(updatedAll);
+                    }}
+                    className="text-[9px] text-indigo-400 hover:text-indigo-300 underline underline-offset-2 transition-colors cursor-pointer"
+                  >
+                    Apply {selectedNode.data?.anchorDensity === 'doubled' ? 'doubled (24)' : 'standard (12)'} to all nodes
+                  </button>
+                </div>
+              )}
             </div>
           </div>
 

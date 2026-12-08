@@ -43,6 +43,8 @@ import {
   getClosestAnchor,
   getAnchorLabel,
   NODE_ANCHOR_DEFINITIONS,
+  getNodeAnchorDefinitions,
+  isNodeDoubledAnchors,
   isSequenceVerticalNode,
   parseSequenceAnchor,
   clampSequenceYOffset,
@@ -457,6 +459,22 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
               },
             }
           : {}),
+      };
+    });
+    onUpdateNodes(updated);
+  };
+
+  const handleToggleAnchorDensity = (nodeId: string) => {
+    const updated = nodes.map(n => {
+      if (n.id !== nodeId) return n;
+      const isDoubled = n.data?.anchorDensity === 'doubled';
+      const nextDensity = isDoubled ? 'standard' : 'doubled';
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          anchorDensity: nextDensity,
+        },
       };
     });
     onUpdateNodes(updated);
@@ -1206,7 +1224,8 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
               }
               continue;
             }
-            for (const def of NODE_ANCHOR_DEFINITIONS) {
+            const anchorDefs = getNodeAnchorDefinitions(n);
+            for (const def of anchorDefs) {
               const anchorCoord = getNodeAnchorCoords(n, def.id);
               const dist = Math.hypot(anchorCoord.x - dropCoords.x, anchorCoord.y - dropCoords.y);
               if (dist < 45 && dist < closestDist) {
@@ -2724,6 +2743,7 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
             onQuickAddMethod={handleQuickAddMethod}
             onQuickAddActivation={handleQuickAddActivation}
             onChangeColor={handleChangeColor}
+            onToggleAnchorDensity={handleToggleAnchorDensity}
             onOpenDoc={onOpenDoc}
             onDeleteEdge={edgeId => onDeleteEdge?.(edgeId)}
             onUpdateEdge={edge => onUpdateEdge?.(edge)}

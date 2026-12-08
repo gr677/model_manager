@@ -71,6 +71,7 @@ interface ContextMenuProps {
   onQuickAddMethod?: (nodeId: string) => void;
   onQuickAddActivation?: (nodeId: string) => void;
   onChangeColor: (nodeId: string, fill: string, stroke: string) => void;
+  onToggleAnchorDensity?: (nodeId: string) => void;
   onOpenDoc: (node: DiagramNode) => void;
   onResetZoom: () => void;
   onToggleGridSnap: () => void;
@@ -114,6 +115,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onQuickAddMethod,
   onQuickAddActivation,
   onChangeColor,
+  onToggleAnchorDensity,
   onOpenDoc,
   onResetZoom,
   onToggleGridSnap,
@@ -525,6 +527,35 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             <Edit3 className="w-3.5 h-3.5 text-slate-400" />
             <span>Edit Name &amp; Properties...</span>
           </button>
+
+          {/* Toggle Connection Points: Standard (12) vs Doubled (24) */}
+          {onToggleAnchorDensity && !isReadOnly && (
+            <button
+              onClick={() => {
+                onToggleAnchorDensity(selectedNode.id);
+                onClose();
+              }}
+              className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
+                isDark
+                  ? 'hover:bg-slate-800 hover:text-white text-slate-300'
+                  : 'hover:bg-slate-100 hover:text-slate-900 text-slate-700'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <Workflow className="w-3.5 h-3.5 text-indigo-400" />
+                <span>Connection Points</span>
+              </div>
+              <span
+                className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                  selectedNode.data?.anchorDensity === 'doubled'
+                    ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/40'
+                    : 'bg-slate-700/50 text-slate-400 border border-slate-600/40'
+                }`}
+              >
+                {selectedNode.data?.anchorDensity === 'doubled' ? 'Doubled (24)' : 'Standard (12)'}
+              </span>
+            </button>
+          )}
 
           {/* ERD Quick Column */}
           {selectedNode.type === 'entity' && onQuickAddColumn && !isReadOnly && (

@@ -93,6 +93,8 @@ import { getNodeBackgroundStyle, getDarkerShade } from '../../utils/colorUtils';
 import {
   NodeAnchor,
   NODE_ANCHOR_DEFINITIONS,
+  getNodeAnchorDefinitions,
+  isNodeDoubledAnchors,
   getNodeAnchorRelativeCoords,
   isSequenceVerticalNode,
   getSequenceLifelineBounds,
@@ -735,11 +737,8 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
 
     const isSourceNode = isConnectingActive && connectingSourceNodeId === node.id;
     const isTargetCandidate = isConnectingActive && connectingSourceNodeId !== node.id;
-
-    const anchorDefs =
-      node.type === 'fishbone-junction'
-        ? NODE_ANCHOR_DEFINITIONS.filter(d => d.id === 'top' || d.id === 'right' || d.id === 'bottom' || d.id === 'left')
-        : NODE_ANCHOR_DEFINITIONS;
+    const isDoubled = isNodeDoubledAnchors(node);
+    const anchorDefs = getNodeAnchorDefinitions(node);
 
     return (
       <>
@@ -755,7 +754,9 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
                 top: `${relCoords.y}px`,
                 transform: 'translate(-50%, -50%)',
               }}
-              className="absolute w-7 h-7 flex items-center justify-center z-30 cursor-crosshair pointer-events-auto group/anchor"
+              className={`absolute flex items-center justify-center z-30 cursor-crosshair pointer-events-auto group/anchor ${
+                isDoubled ? 'w-5 h-5' : 'w-7 h-7'
+              }`}
               onMouseDown={e => {
                 e.stopPropagation();
                 onStartConnection?.(node.id, def.id, e);
@@ -780,7 +781,9 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
             >
               {/* Visible anchor point circle with enlarged hover effect */}
               <div
-                className={`w-3.5 h-3.5 rounded-full border-2 transition-all ${
+                className={`rounded-full border-2 transition-all ${
+                  isDoubled ? 'w-2.5 h-2.5' : 'w-3.5 h-3.5'
+                } ${
                   isTargetCandidate
                     ? 'opacity-100 bg-emerald-400 border-white dark:border-slate-900 scale-140 ring-4 ring-emerald-400/40 animate-pulse'
                     : isSourceNode
