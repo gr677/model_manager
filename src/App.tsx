@@ -2521,6 +2521,9 @@ export default function App() {
         activeDiagramFilename={activeWs.activeDiagramFilename || 'root.json'}
         theme={settings.theme}
         onOpenSnapshotsModal={() => setIsVersionsModalOpen(true)}
+        onCreateSnapshot={handleCreateWorkspaceSnapshot}
+        userRole={userRole}
+        diagramCount={Object.keys(activeWs.diagrams || {}).length}
       />
 
       <RestApiModal

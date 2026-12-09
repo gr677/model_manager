@@ -7,6 +7,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AppTheme,
   MaterializedAggregationEntry,
+  UserRole,
   WorkspaceSnapshot,
   WorkspaceSnapshotDiagramFile,
 } from '../../types/diagram';
@@ -28,6 +29,10 @@ import {
   Layers,
   Check,
   Loader2,
+  Plus,
+  Calculator,
+  FolderArchive,
+  CheckCircle2,
 } from 'lucide-react';
 
 interface SnapshotComparisonModalProps {
@@ -40,6 +45,14 @@ interface SnapshotComparisonModalProps {
   activeDiagramFilename: string;
   theme?: AppTheme;
   onOpenSnapshotsModal?: () => void;
+  onCreateSnapshot?: (params: {
+    name: string;
+    description: string;
+    summary: string;
+    mode: 'both' | 'materialized' | 'standard';
+  }) => Promise<any> | void;
+  userRole?: UserRole;
+  diagramCount?: number;
 }
 
 interface ComparisonColumn {
@@ -120,6 +133,9 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
   activeDiagramFilename,
   theme = 'dark',
   onOpenSnapshotsModal,
+  onCreateSnapshot,
+  userRole = 'editor',
+  diagramCount = 1,
 }) => {
   const themeDef = THEMES[theme] || THEMES.dark;
   const isDark = themeDef.isDark;
@@ -135,6 +151,16 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
   const [liveEntries, setLiveEntries] = useState<MaterializedAggregationEntry[] | null>(null);
   const [isEvaluatingLive, setIsEvaluatingLive] = useState(false);
 
+  // Snapshot creation state inside compare modal
+  const [isCreatingSnapshot, setIsCreatingSnapshot] = useState(false);
+  const [snapshotName, setSnapshotName] = useState('');
+  const [snapshotDesc, setSnapshotDesc] = useState('');
+  const [changesSummary, setChangesSummary] = useState('');
+  const [snapshotMode, setSnapshotMode] = useState<'both' | 'materialized' | 'standard'>('both');
+  const [isSubmittingSnapshot, setIsSubmittingSnapshot] = useState(false);
+  const [createSnapshotError, setCreateSnapshotError] = useState<string | null>(null);
+  const [snapshotNotice, setSnapshotNotice] = useState<string | null>(null);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedField, setSelectedField] = useState<string>('all');
   const [selectedDiagram, setSelectedDiagram] = useState<string>('all');
@@ -143,6 +169,77 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [chartMode, setChartMode] = useState<'portfolio' | 'holdings'>('portfolio');
   const [hoveredChartIdx, setHoveredChartIdx] = useState<number | null>(null);
+
+  const openCreateSnapshotForm = () => {
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    setSnapshotName(`Snapshot ${stamp}`);
+    setSnapshotDesc('');
+    setChangesSummary('');
+    setCreateSnapshotError(null);
+    setSnapshotNotice(null);
+    setIsCreatingSnapshot(true);
+  };
+
+  const handleCreateSnapshot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!snapshotName.trim()) return;
+    setIsSubmittingSnapshot(true);
+    setCreateSnapshotError(null);
+    setSnapshotNotice(null);
+    try {
+      if (onCreateSnapshot) {
+        await onCreateSnapshot({
+          name: snapshotName.trim(),
+          description: snapshotDesc.trim(),
+          summary: changesSummary.trim(),
+          mode: snapshotMode,
+        });
+      } else {
+        const ws = workspaceService.getActiveWorkspace();
+        const wsId = workspaceId || ws.id || 'workspace1';
+        const activeFn = activeDiagramFilename || ws.activeDiagramFilename || 'root.json';
+        await workspaceService.createWorkspaceSnapshot({
+          workspaceId: wsId,
+          name: snapshotName.trim(),
+          description: snapshotDesc.trim(),
+          changesSummary: changesSummary.trim(),
+          mode: snapshotMode,
+          createdBy: userRole === 'admin' ? 'Sarah Chen (Lead Architect)' : 'Current User',
+          activeDocument,
+          activeDiagramFilename: activeFn,
+          activePageId: activeDocument?.pages?.[0]?.id || 'page-1',
+        });
+      }
+      setIsCreatingSnapshot(false);
+      setSnapshotName('');
+      setSnapshotDesc('');
+      setChangesSummary('');
+      setSnapshotNotice(
+        snapshotMode === 'both'
+          ? 'Created backup + materialized snapshot pair! Both are now available in this view.'
+          : snapshotMode === 'materialized'
+          ? 'Materialized snapshot created & evaluated with frozen values!'
+          : 'Standard workspace backup created!'
+      );
+      setTimeout(() => setSnapshotNotice(null), 4500);
+    } catch (err: any) {
+      setCreateSnapshotError(err?.message || 'Failed to create workspace snapshot.');
+    } finally {
+      setIsSubmittingSnapshot(false);
+    }
+  };
+
+  // Automatically select the newest materialized snapshot when a new one is created
+  const prevMatCountRef = React.useRef(materializedSnapshots.length);
+  useEffect(() => {
+    if (materializedSnapshots.length > prevMatCountRef.current) {
+      const newest = materializedSnapshots[materializedSnapshots.length - 1];
+      if (newest) {
+        setSelectedSnapshotIds(prev => (prev.includes(newest.id) ? prev : [...prev, newest.id]));
+      }
+    }
+    prevMatCountRef.current = materializedSnapshots.length;
+  }, [materializedSnapshots]);
 
   // Initialize default selection: 2 newest materialized snapshots (or 1 + Live if only 1 exists)
   useEffect(() => {
@@ -575,6 +672,21 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
           <div className="flex items-center gap-2">
             <button
               type="button"
+              onClick={() => {
+                if (isCreatingSnapshot) {
+                  setIsCreatingSnapshot(false);
+                } else {
+                  openCreateSnapshotForm();
+                }
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer transition-colors shadow-xs"
+              title="Create a new workspace snapshot right now without leaving comparison"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{isCreatingSnapshot ? 'Close Form' : 'Take Snapshot'}</span>
+            </button>
+            <button
+              type="button"
               onClick={handleExportCsv}
               disabled={!canCompare || filteredRows.length === 0}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
@@ -600,6 +712,199 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {/* Snapshot Action Notice Banner */}
+          {snapshotNotice && (
+            <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 text-xs flex items-center justify-between gap-2 shadow-xs">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span className="font-medium">{snapshotNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSnapshotNotice(null)}
+                className="text-emerald-400 hover:text-emerald-200 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Inline Create Snapshot Form */}
+          {isCreatingSnapshot && (
+            <form
+              onSubmit={handleCreateSnapshot}
+              className={`p-4 ${subSurfaceBg} border-2 border-blue-500/50 rounded-xl space-y-3.5 shadow-lg`}
+            >
+              <div className={`flex items-center justify-between pb-2 border-b ${borderCol}`}>
+                <div className="flex items-center gap-2">
+                  <div className="p-1 rounded bg-blue-500/20 text-blue-400">
+                    <FolderArchive className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="text-xs font-bold text-blue-400 block">Take Full-Workspace Snapshot</span>
+                    <span className={`text-[10px] ${textMuted}`}>Create a new checkpoint directly without leaving this comparison view</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsCreatingSnapshot(false)}
+                  disabled={isSubmittingSnapshot}
+                  className={`text-xs cursor-pointer ${textMuted} hover:underline`}
+                >
+                  Cancel
+                </button>
+              </div>
+
+              {/* Mode Selector */}
+              <div>
+                <label className={`text-[11px] font-semibold block mb-1.5 ${textPrimary}`}>
+                  Snapshot Mode
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSnapshotMode('both')}
+                    className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      snapshotMode === 'both'
+                        ? isDark
+                          ? 'border-blue-500 bg-blue-500/15 text-slate-100 ring-1 ring-blue-500/40'
+                          : 'border-blue-600 bg-blue-50 text-slate-900 ring-1 ring-blue-600/30'
+                        : `${borderCol} ${surfaceBg} ${textMuted} hover:border-slate-500`
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      <Layers className="w-3.5 h-3.5 text-blue-500" />
+                      <span>Both Snapshots</span>
+                    </div>
+                    <p className={`text-[11px] mt-1 leading-snug ${textMuted}`}>
+                      Creates a linked Raw Backup + Materialized Values snapshot pair.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSnapshotMode('materialized')}
+                    className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      snapshotMode === 'materialized'
+                        ? isDark
+                          ? 'border-emerald-500 bg-emerald-500/15 text-slate-100 ring-1 ring-emerald-500/40'
+                          : 'border-emerald-600 bg-emerald-50 text-slate-900 ring-1 ring-emerald-600/30'
+                        : `${borderCol} ${surfaceBg} ${textMuted} hover:border-slate-500`
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      <Calculator className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Materialized Only</span>
+                    </div>
+                    <p className={`text-[11px] mt-1 leading-snug ${textMuted}`}>
+                      Evaluates all Python scripts &amp; freezes values + formulas.
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSnapshotMode('standard')}
+                    className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                      snapshotMode === 'standard'
+                        ? isDark
+                          ? 'border-slate-400 bg-slate-800 text-slate-100 ring-1 ring-slate-400/40'
+                          : 'border-slate-500 bg-slate-100 text-slate-900 ring-1 ring-slate-500/30'
+                        : `${borderCol} ${surfaceBg} ${textMuted} hover:border-slate-500`
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-semibold">
+                      <FolderArchive className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Raw Backup Only</span>
+                    </div>
+                    <p className={`text-[11px] mt-1 leading-snug ${textMuted}`}>
+                      Backs up workspace diagrams &amp; scripts without evaluating values.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className={`text-[11px] font-medium block mb-1 ${textMuted}`}>
+                    Snapshot Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Portfolio Close - Dec 2026"
+                    value={snapshotName}
+                    onChange={e => setSnapshotName(e.target.value)}
+                    className={`w-full border rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-blue-500 ${inputCls}`}
+                  />
+                </div>
+                <div>
+                  <label className={`text-[11px] font-medium block mb-1 ${textMuted}`}>
+                    Notes / Summary (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Rebalanced portfolio before Q4 compare"
+                    value={changesSummary}
+                    onChange={e => setChangesSummary(e.target.value)}
+                    className={`w-full border rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-blue-500 ${inputCls}`}
+                  />
+                </div>
+              </div>
+
+              {createSnapshotError && (
+                <div className="p-2.5 rounded-lg border border-rose-500/40 bg-rose-500/10 text-rose-400 text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{createSnapshotError}</span>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <span className={`text-[11px] ${textMuted}`}>
+                  Evaluates &amp; archives all {diagramCount} diagram {diagramCount === 1 ? 'file' : 'files'} across {workspaceName}.
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsCreatingSnapshot(false)}
+                    disabled={isSubmittingSnapshot}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer ${
+                      isDark ? 'border-slate-700 hover:bg-slate-800 text-slate-300' : 'border-slate-300 hover:bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmittingSnapshot}
+                    className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white rounded-lg text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors shadow-sm"
+                  >
+                    {isSubmittingSnapshot ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>
+                          {snapshotMode === 'standard'
+                            ? 'Backing up workspace...'
+                            : 'Evaluating scripts & saving...'}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>
+                          {snapshotMode === 'both'
+                            ? 'Create Backup + Materialized Pair'
+                            : snapshotMode === 'materialized'
+                            ? 'Create Materialized Snapshot'
+                            : 'Create Workspace Backup'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
           {materializedSnapshots.length === 0 ? (
             <div className={`py-14 text-center border border-dashed ${borderCol} rounded-xl space-y-3`}>
               <TrendingUp className={`w-9 h-9 mx-auto ${textMuted} opacity-60`} />
@@ -611,18 +916,30 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
                   Take at least two Materialized snapshots over time (or one Materialized snapshot to compare against live values) to track gains and losses.
                 </p>
               </div>
-              {onOpenSnapshotsModal && (
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenSnapshotsModal();
-                  }}
-                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                  onClick={openCreateSnapshotForm}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold cursor-pointer flex items-center gap-2 shadow-sm"
                 >
-                  Open Workspace Snapshots
+                  <Plus className="w-4 h-4" />
+                  <span>Take First Snapshot Now</span>
                 </button>
-              )}
+                {onOpenSnapshotsModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSnapshotsModal();
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${
+                      isDark ? 'border-slate-700 hover:bg-slate-800 text-slate-300' : 'border-slate-300 hover:bg-slate-100 text-slate-700'
+                    }`}
+                  >
+                    Open Workspace Snapshots
+                  </button>
+                )}
+              </div>
             </div>
           ) : (
             <>
@@ -674,7 +991,21 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
                   </div>
                 </div>
 
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openCreateSnapshotForm}
+                    className={`text-left px-3 py-1.5 rounded-lg border border-dashed text-xs transition-colors cursor-pointer flex items-center gap-1.5 font-medium ${
+                      isDark
+                        ? 'border-blue-500/50 text-blue-400 hover:bg-blue-500/10'
+                        : 'border-blue-400 text-blue-600 hover:bg-blue-50'
+                    }`}
+                    title="Take a new workspace snapshot to add to comparison"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Take New Snapshot</span>
+                  </button>
+
                   {materializedSnapshots.map(s => {
                     const isSelected = selectedSnapshotIds.includes(s.id);
                     const total = s.stats?.numericTotalGbp;
