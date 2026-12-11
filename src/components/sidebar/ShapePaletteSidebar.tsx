@@ -282,6 +282,27 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
     </div>
   );
 
+  const renderSectionDivider = (label: string, extraTopSpacing = false) => (
+    <div
+      className={`flex items-center gap-2 select-none ${extraTopSpacing ? 'pt-1.5' : ''}`}
+      role="separator"
+      aria-label={label}
+    >
+      <span
+        className={`text-[10px] font-semibold uppercase tracking-[0.14em] whitespace-nowrap ${
+          themeDef.isDark ? 'text-slate-400/90' : 'text-slate-500'
+        }`}
+      >
+        {label}
+      </span>
+      <div
+        className={`h-px flex-1 bg-gradient-to-r ${
+          themeDef.isDark ? 'from-slate-700/90 via-slate-700/40' : 'from-slate-300 via-slate-200/70'
+        } to-transparent`}
+      />
+    </div>
+  );
+
   return (
     <div
       className={`relative h-full border-r flex flex-col shrink-0 select-none transition-colors duration-150 ${themeDef.sidebarClass}`}
@@ -289,6 +310,9 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
     >
       {/* Sidebar Header with Workspace Dropdown & Shape Library */}
       <div className={`p-3 border-b space-y-2.5 ${themeDef.borderClass}`}>
+        {/* Navigation Section Divider */}
+        {renderSectionDivider('Navigation')}
+
         {/* Workspace Dropdown directly above Shape Library */}
         {onLoadDiagram && (
           <>
@@ -573,7 +597,8 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
           </span>
         </div>
 
-        {sidebarSpacer}
+        {/* Drawing Tools Section Divider */}
+        {renderSectionDivider('Drawing Tools', true)}
 
         {/* Search input */}
         <div className="relative">
