@@ -152,10 +152,11 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     reader.onload = async event => {
       try {
         const content = event.target?.result as string;
-        if (file.name.includes('workspace_bundle')) {
+        if (workspaceService.isWorkspaceBundle(content) || file.name.includes('workspace')) {
           const imported = workspaceService.importWorkspaceBundle(content);
           setActiveWs(imported);
-          const diag = workspaceService.getActiveDiagram();
+          const targetFilename = imported.activeDiagramFilename || 'root.json';
+          const diag = imported.diagrams[targetFilename] || workspaceService.getActiveDiagram();
           onLoadDiagram(diag.document, diag.filename, imported.id);
         } else {
           const { filename: importedFilename, document: importedDoc } = workspaceService.importDiagramJson(
@@ -430,20 +431,32 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       </div>
                     </div>
 
-                    {Object.keys(store.workspaces).length > 1 && (
+                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                       <button
-                        onClick={async e => {
+                        onClick={e => {
                           e.stopPropagation();
-                          await workspaceService.deleteWorkspace(ws.id);
-                          setStore({ ...workspaceService.getStore() });
-                          setActiveWs({ ...workspaceService.getActiveWorkspace() });
+                          workspaceService.exportWorkspaceBundle(ws.id);
                         }}
-                        className="opacity-0 group-hover:opacity-100 p-1 hover:bg-rose-500/20 text-rose-500 rounded transition-all cursor-pointer"
-                        title="Delete workspace"
+                        className="p-1 hover:bg-amber-500/20 text-slate-400 hover:text-amber-400 rounded transition-all cursor-pointer"
+                        title={`Export workspace "${ws.name}" as single file`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Download className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                      {Object.keys(store.workspaces).length > 1 && (
+                        <button
+                          onClick={async e => {
+                            e.stopPropagation();
+                            await workspaceService.deleteWorkspace(ws.id);
+                            setStore({ ...workspaceService.getStore() });
+                            setActiveWs({ ...workspaceService.getActiveWorkspace() });
+                          }}
+                          className="p-1 hover:bg-rose-500/20 text-rose-500 rounded transition-all cursor-pointer"
+                          title="Delete workspace"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -546,15 +559,15 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 </button>
                 <button
                   onClick={() => workspaceService.exportWorkspaceBundle(activeWs.id)}
-                  className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-mono transition-colors cursor-pointer border ${
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer border ${
                     isDark
                       ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
                   }`}
-                  title="Export full workspace as JSON bundle"
+                  title="Export active workspace as a single shareable JSON file"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-500" />
-                  <span>Export Bundle</span>
+                  <span>Export Workspace File</span>
                 </button>
               </div>
             </div>
@@ -806,14 +819,14 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               }`}
             >
               <label
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-mono cursor-pointer transition-colors border ${
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors border ${
                   isDark
                     ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                     : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
                 }`}
               >
                 <Upload className="w-3.5 h-3.5 text-blue-500" />
-                <span>Import Diagram / Bundle JSON</span>
+                <span>Import Workspace / Diagram File</span>
                 <input
                   type="file"
                   accept=".json"
@@ -831,7 +844,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   isDark ? 'text-slate-500' : 'text-slate-400'
                 }`}
               >
-                Supports diagram JSON or workspace bundle JSON
+                Single-file workspace bundles (.json) or diagram files supported
               </span>
             </div>
           </div>

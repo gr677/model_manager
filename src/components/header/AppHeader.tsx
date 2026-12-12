@@ -1022,6 +1022,25 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 <span className="text-[10px] font-mono text-slate-400">{activeWorkspaceName || 'workspace1'}</span>
               </button>
 
+              {/* Export Workspace File */}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsToolsDropdownOpen(false);
+                  workspaceService.exportWorkspaceBundle();
+                }}
+                className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
+                  isDark ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
+                }`}
+                title="Export entire workspace with all diagrams and snapshots as a single file"
+              >
+                <div className="flex items-center gap-2">
+                  <Download className="w-3.5 h-3.5 text-amber-500" />
+                  <span>Export Workspace File</span>
+                </div>
+                <span className="text-[10px] font-mono text-slate-400">Shareable</span>
+              </button>
+
               {/* Workspace Snapshots */}
               <button
                 type="button"

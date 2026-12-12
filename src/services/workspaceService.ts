@@ -32,6 +32,8 @@ export interface Workspace {
   basePath: string; // e.g. "c:/omnimind/data" or "C:\omnimind\data"
   diagrams: Record<string, WorkspaceDiagram>;
   activeDiagramFilename: string; // Starting entrypoint is "root.json"
+  snapshots?: WorkspaceSnapshot[];
+  images?: string[];
 }
 
 export interface WorkspaceStore {
@@ -1093,20 +1095,55 @@ class WorkspaceService {
     downloadAnchor.remove();
   }
 
-  public exportWorkspaceBundle(workspaceId?: string): void {
+  public isWorkspaceBundle(jsonContent: string): boolean {
+    try {
+      const parsed = JSON.parse(jsonContent);
+      if (parsed?.bundleType === 'omnimind_workspace_bundle') return true;
+      if (parsed?.workspace && typeof parsed.workspace === 'object' && parsed.workspace.diagrams) return true;
+      if (parsed?.name && parsed?.diagrams && typeof parsed.diagrams === 'object') return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  public exportWorkspaceBundle(
+    workspaceId?: string,
+    activeDoc?: DiagramDocument,
+    activeFilename?: string
+  ): void {
     const ws = workspaceId ? this.store.workspaces[workspaceId] : this.getActiveWorkspace();
     if (!ws) return;
 
+    // If an in-memory active document is provided, update cache to ensure latest edits are included
+    if (activeDoc) {
+      const fn = activeFilename || ws.activeDiagramFilename || 'root.json';
+      this.updateLocalDiagramCache(fn, activeDoc, ws.id);
+    }
+
+    const currentWs = this.store.workspaces[ws.id] || ws;
+    const diagramKeys = Object.keys(currentWs.diagrams || {});
+    const snapshots = currentWs.snapshots || this.readLocalSnapshotsMap()[currentWs.id] || [];
+    const wsToExport: Workspace = {
+      ...currentWs,
+      snapshots,
+    };
+
     const bundle = {
-      version: '1.0',
+      bundleType: 'omnimind_workspace_bundle',
+      formatVersion: '1.0',
       exportedAt: new Date().toISOString(),
-      workspace: ws,
+      workspaceName: wsToExport.name,
+      diagramCount: diagramKeys.length,
+      snapshotCount: snapshots.length,
+      workspace: wsToExport,
     };
 
     const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(bundle, null, 2));
     const downloadAnchor = document.createElement('a');
     downloadAnchor.setAttribute('href', dataStr);
-    downloadAnchor.setAttribute('download', `${ws.name}_workspace_bundle.json`);
+    const safeName = currentWs.name.replace(/[^a-zA-Z0-9_\-]/g, '_');
+    downloadAnchor.setAttribute('download', `${safeName}_workspace.json`);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
@@ -1135,23 +1172,75 @@ class WorkspaceService {
     return { filename: uniqueFilename, document: created };
   }
 
-  public importWorkspaceBundle(jsonContent: string): Workspace {
+  public importWorkspaceBundle(jsonContent: string, options?: { customName?: string }): Workspace {
     const parsed = JSON.parse(jsonContent);
-    const wsData: Workspace = parsed.workspace || parsed;
-    if (!wsData || !wsData.name || !wsData.diagrams) {
-      throw new Error('Invalid workspace bundle format.');
+    const wsData: Workspace =
+      parsed.workspace ||
+      (parsed.bundleType === 'omnimind_workspace_bundle' ? parsed.workspace : null) ||
+      parsed;
+
+    if (!wsData || typeof wsData !== 'object' || !wsData.name || !wsData.diagrams || typeof wsData.diagrams !== 'object') {
+      throw new Error('Invalid workspace bundle format. Expected a workspace JSON file containing diagrams.');
     }
 
-    const newId = `imported_${Date.now()}`;
+    const diagramKeys = Object.keys(wsData.diagrams);
+    if (diagramKeys.length === 0) {
+      throw new Error('Workspace bundle contains no diagram files.');
+    }
+
+    // Determine unique name to avoid colliding with existing workspaces
+    const existingNames = new Set(
+      Object.values(this.store.workspaces).map(w => w.name.trim().toLowerCase())
+    );
+
+    let candidateName = options?.customName || wsData.name;
+    if (existingNames.has(candidateName.toLowerCase())) {
+      candidateName = `${candidateName} (Shared)`;
+      let counter = 2;
+      while (existingNames.has(candidateName.toLowerCase())) {
+        candidateName = `${wsData.name} (Shared ${counter})`;
+        counter++;
+      }
+    }
+
+    const newId = `ws_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const targetFilename =
+      wsData.activeDiagramFilename && wsData.diagrams[wsData.activeDiagramFilename]
+        ? wsData.activeDiagramFilename
+        : wsData.diagrams['root.json']
+        ? 'root.json'
+        : diagramKeys[0];
+
     const importedWs: Workspace = {
       ...wsData,
       id: newId,
-      name: `${wsData.name} (Imported)`,
+      name: candidateName,
+      activeDiagramFilename: targetFilename,
+      diagrams: { ...wsData.diagrams },
+      snapshots: Array.isArray(wsData.snapshots) ? wsData.snapshots : [],
+      images: Array.isArray(wsData.images) ? wsData.images : [],
     };
 
     this.store.workspaces[newId] = importedWs;
     this.store.activeWorkspaceId = newId;
     this.saveStore();
+
+    // Persist all diagram files to server in the background
+    for (const [filename, fileEntry] of Object.entries(importedWs.diagrams)) {
+      if (fileEntry?.document) {
+        this.saveCurrentDiagramToServer(fileEntry.document, filename, newId).catch(() => {});
+      }
+    }
+
+    if (importedWs.snapshots && importedWs.snapshots.length > 0) {
+      try {
+        this.writeLocalSnapshotsForWorkspace(newId, importedWs.snapshots);
+      } catch {
+        // Ignore local storage error
+      }
+    }
+
+    this.notify();
     return importedWs;
   }
 

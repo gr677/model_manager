@@ -21,6 +21,8 @@ import {
   Clock,
   ArrowRight,
   FileCode,
+  Download,
+  Upload,
 } from 'lucide-react';
 import { workspaceService, Workspace } from '../../services/workspaceService';
 import { DiagramDocument, DiagramType, AppTheme } from '../../types/diagram';
@@ -70,10 +72,58 @@ export const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({
   const [selectedDiagramType, setSelectedDiagramType] = useState<DiagramType>('mindmap');
   const [confirmDeleteWsId, setConfirmDeleteWsId] = useState<string | null>(null);
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const themeDef = THEMES[theme] || THEMES.dark;
   const isDark = themeDef.isDark;
+
+  const handleExportWorkspace = (e?: React.MouseEvent, wsId?: string) => {
+    if (e) e.stopPropagation();
+    const targetWsId = wsId || activeWs.id;
+    const targetWs = store.workspaces[targetWsId] || activeWs;
+    try {
+      workspaceService.exportWorkspaceBundle(targetWsId);
+      setStatusNotice(`Exported "${targetWs.name}" as single file`);
+      setTimeout(() => setStatusNotice(null), 3000);
+    } catch (err: any) {
+      setStatusNotice(`Export failed: ${err.message || 'Error exporting'}`);
+      setTimeout(() => setStatusNotice(null), 3000);
+    }
+  };
+
+  const handleImportWorkspaceFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (ev) => {
+      try {
+        const content = ev.target?.result as string;
+        const imported = workspaceService.importWorkspaceBundle(content);
+        setActiveWs(imported);
+        setStore({ ...workspaceService.getStore() });
+        const targetFilename = imported.activeDiagramFilename || 'root.json';
+        try {
+          const doc = await workspaceService.loadAndSetActiveDiagram(targetFilename, imported.id);
+          onLoadDiagram(doc, targetFilename, imported.id);
+        } catch {
+          const rootDoc = imported.diagrams[targetFilename]?.document || workspaceService.getActiveDiagram().document;
+          onLoadDiagram(rootDoc, targetFilename, imported.id);
+        }
+        setStatusNotice(`Imported workspace "${imported.name}"!`);
+        setTimeout(() => {
+          setStatusNotice(null);
+          setIsOpen(false);
+        }, 1800);
+      } catch (err: any) {
+        setStatusNotice(`Import error: ${err.message || 'Invalid workspace bundle'}`);
+        setTimeout(() => setStatusNotice(null), 3500);
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   useEffect(() => {
     const unsub = workspaceService.subscribe(() => {
@@ -251,6 +301,14 @@ export const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({
             </span>
           </div>
 
+          {/* Status banner for export/import or notices */}
+          {statusNotice && (
+            <div className="p-2 bg-amber-500/15 border-b border-amber-500/30 text-amber-300 text-[10px] font-mono text-center flex items-center justify-center gap-1.5 animate-in fade-in duration-100">
+              <Check className="w-3 h-3 text-amber-400 shrink-0" />
+              <span>{statusNotice}</span>
+            </div>
+          )}
+
           {/* Notice banner if deleting only workspace */}
           {deleteNotice && (
             <div className="p-2 bg-rose-500/15 border-b border-rose-500/30 text-rose-300 text-[10px] font-mono text-center">
@@ -298,6 +356,18 @@ export const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({
                         <span className="px-1 py-0.2 rounded text-[9px] font-mono font-bold bg-emerald-500/20 text-emerald-400">
                           OPEN
                         </span>
+                      )}
+
+                      {/* Export workspace as single file */}
+                      {!isConfirmingThis && (
+                        <button
+                          type="button"
+                          onClick={e => handleExportWorkspace(e, ws.id)}
+                          className="p-1 rounded hover:bg-amber-500/20 text-slate-400 hover:text-amber-400 transition-colors cursor-pointer"
+                          title={`Export workspace "${ws.name}" as single file`}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
                       )}
 
                       {/* Delete workspace button on EVERY entry with safe inline confirm */}
@@ -419,8 +489,46 @@ export const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({
               </div>
             </form>
           ) : (
-            /* Bottom Action: Add Workspace Button */
-            <div className={`p-2 border-t ${isDark ? 'border-slate-800 bg-slate-950/50' : 'border-slate-200 bg-slate-50'}`}>
+            /* Bottom Action: Share/Export, Import, and Add Workspace */
+            <div className={`p-2 border-t flex flex-col gap-1.5 ${isDark ? 'border-slate-800 bg-slate-950/70' : 'border-slate-200 bg-slate-50'}`}>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={e => handleExportWorkspace(e, activeWs.id)}
+                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors shadow-xs ${
+                    isDark
+                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                      : 'bg-white hover:bg-slate-100 text-slate-800 border border-slate-300'
+                  }`}
+                  title={`Export active workspace "${activeWs.name}" as single JSON file to share`}
+                >
+                  <Download className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">Export File</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors shadow-xs ${
+                    isDark
+                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
+                      : 'bg-white hover:bg-slate-100 text-slate-800 border border-slate-300'
+                  }`}
+                  title="Import a shared workspace JSON file"
+                >
+                  <Upload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="truncate">Import File</span>
+                </button>
+              </div>
+
+              <input
+                type="file"
+                ref={fileInputRef}
+                accept=".json"
+                onChange={handleImportWorkspaceFile}
+                className="hidden"
+              />
+
               <button
                 type="button"
                 onClick={() => {

@@ -284,21 +284,21 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
 
   const renderSectionDivider = (label: string, extraTopSpacing = false) => (
     <div
-      className={`flex items-center gap-2 select-none ${extraTopSpacing ? 'pt-1.5' : ''}`}
+      className={`flex items-center gap-2 select-none ${extraTopSpacing ? 'pt-2' : ''}`}
       role="separator"
       aria-label={label}
     >
       <span
-        className={`text-[10px] font-semibold uppercase tracking-[0.14em] whitespace-nowrap ${
-          themeDef.isDark ? 'text-slate-400/90' : 'text-slate-500'
+        className={`text-[10px] font-bold uppercase tracking-[0.14em] whitespace-nowrap ${
+          themeDef.isDark ? 'text-slate-300' : 'text-slate-700'
         }`}
       >
         {label}
       </span>
       <div
-        className={`h-px flex-1 bg-gradient-to-r ${
-          themeDef.isDark ? 'from-slate-700/90 via-slate-700/40' : 'from-slate-300 via-slate-200/70'
-        } to-transparent`}
+        className={`h-[3.5px] flex-1 rounded-full ${
+          themeDef.isDark ? 'bg-slate-600' : 'bg-slate-400'
+        }`}
       />
     </div>
   );
