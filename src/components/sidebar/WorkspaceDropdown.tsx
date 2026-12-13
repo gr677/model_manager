@@ -49,6 +49,7 @@ const AVAILABLE_DIAGRAM_TYPES: Array<{
   { id: 'fishbone', label: 'Fishbone (Ishikawa)', category: 'Quality', description: 'Root cause analysis categories & ribs' },
   { id: 'flowchart', label: 'Flowchart (Standard ANSI/ISO)', category: 'Workflows', description: 'Terminators, processes, decisions, I/O, documents, connectors, database' },
   { id: 'gantt', label: 'Gantt Project Timelines', category: 'Project Mgmt', description: 'Phases, milestones, task bars, dependencies' },
+  { id: 'gantt-monday', label: 'Gantt Board (Monday.com Interactive)', category: 'Project Mgmt', description: 'Phase groups, summary lines, drag-to-schedule bars & stepped links' },
   { id: 'idef0', label: 'IDEF0 Functional Model', category: 'Engineering', description: 'Inputs, Controls, Outputs, Mechanisms (ICOM)' },
   { id: 'mindmap', label: 'Mind Map', category: 'Ideation', description: 'Central topic, branches, associative concepts' },
   { id: 'pert', label: 'PERT / CPM Network', category: 'Project Mgmt', description: 'Activity nodes, critical paths, float analysis' },

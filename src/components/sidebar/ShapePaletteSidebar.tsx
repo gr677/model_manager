@@ -196,6 +196,7 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
     { id: 'fishbone', label: 'Fishbone (Ishikawa)' },
     { id: 'flowchart', label: 'Flowchart (Standard ANSI/ISO)' },
     { id: 'gantt', label: 'Gantt Timelines' },
+    { id: 'gantt-monday', label: 'Gantt Board (Monday.com)' },
     { id: 'idef0', label: 'IDEF0 (ICOM)' },
     { id: 'mindmap', label: 'Mind Mapping' },
     { id: 'pert', label: 'PERT Network' },
@@ -284,7 +285,7 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
 
   const renderSectionDivider = (label: string, extraTopSpacing = false) => (
     <div
-      className={`flex items-center gap-2 select-none ${extraTopSpacing ? 'pt-2' : ''}`}
+      className={`flex items-center gap-2 select-none ${extraTopSpacing ? 'pt-8 mt-1' : ''}`}
       role="separator"
       aria-label={label}
     >

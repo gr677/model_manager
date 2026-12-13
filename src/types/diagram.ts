@@ -18,6 +18,7 @@ export type DiagramType =
   | 'flowchart'
   | 'ceqa'
   | 'gantt'
+  | 'gantt-monday'
   | 'pert'
   | 'c4'
   | 'mindmap'

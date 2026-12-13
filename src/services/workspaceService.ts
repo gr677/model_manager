@@ -14,6 +14,7 @@ import {
 import { initialDiagramDocument } from '../data/seedDiagrams';
 import { convertLegacyJsonToDocument } from '../utils/legacyJsonImporter';
 import { createFishboneExamplePage } from '../utils/fishboneBuilder';
+import { createMondayGanttExamplePage } from '../utils/mondayGanttBuilder';
 import {
   materializeWorkspaceSnapshotData,
   applyFrozenValuesToDiagrams,
@@ -576,6 +577,10 @@ class WorkspaceService {
         ? createFishboneExamplePage({
             title: name.trim() || 'High Customer Churn Rate (Fishbone)',
           })
+        : targetType === 'gantt-monday'
+        ? createMondayGanttExamplePage({
+            title: name.trim() || 'Project Roadmap (Monday Gantt)',
+          })
         : {
             id: `page-${targetType}-${Date.now()}`,
             title: name.trim() || 'Main Diagram',
@@ -985,6 +990,10 @@ class WorkspaceService {
         targetType === 'fishbone'
           ? createFishboneExamplePage({
               title: name || safeFilename.replace('.json', '') || 'High Customer Churn Rate (Fishbone)',
+            })
+          : targetType === 'gantt-monday'
+          ? createMondayGanttExamplePage({
+              title: name || safeFilename.replace('.json', '') || 'Project Roadmap (Monday Gantt)',
             })
           : {
               id: `page-${targetType}-${Date.now()}`,

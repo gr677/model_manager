@@ -129,6 +129,18 @@ export const DIAGRAM_TYPES_CATALOG: DiagramTypeDefinition[] = [
     useCases: ['Product Roadmaps', 'Sprint Releases', 'Client Milestone Delivery'],
   },
   {
+    id: 'gantt-monday',
+    name: 'Gantt Board (Monday.com Interactive)',
+    category: 'Project Management',
+    standard: 'Monday.com Timeline + CPM & Baselines',
+    badgeColor: 'indigo',
+    iconName: 'CalendarCheck',
+    summary: 'Split-pane interactive Gantt board with color-coded phase groups, summary lines, draggable task bars, milestone diamonds, and stepped dependencies.',
+    description: 'Full Monday.com-style interactive project timeline featuring collapsible color-coded phase groups with automatic summary rollup lines, drag-and-resize task bars, milestone diamonds, orthogonal S-stepped dependency connectors, auto-cascade scheduling, critical path highlighting, and baseline slippage tracking.',
+    keyElements: ['Phase Summary Rollup Lines', 'Drag & Resize Task Bars', 'Milestone Diamonds', 'Stepped Dependency Arrows', 'Critical Path & Baselines', 'Auto-Cascade Scheduling'],
+    useCases: ['Cross-Team Release Planning', 'Product Roadmaps', 'Executive Portfolio Tracking', 'Dependency & Risk Management'],
+  },
+  {
     id: 'idef0',
     name: 'IDEF0 Function Architecture (ICOM)',
     category: 'Industrial & Engineering',

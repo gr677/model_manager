@@ -73,6 +73,7 @@ export function getDefaultConnectorStyleForDiagram(diagramType: DiagramType): Co
     case 'uml-usecase':
     case 'uml-state':
     case 'gantt':
+    case 'gantt-monday':
     case 'vsm':
     case 'generic':
     default:

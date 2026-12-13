@@ -5,6 +5,7 @@
 
 import { DiagramPage, DiagramType } from '../types/diagram';
 import { createFishboneExamplePage } from '../utils/fishboneBuilder';
+import { createMondayGanttExamplePage } from '../utils/mondayGanttBuilder';
 
 export function getExampleDiagramForType(type: DiagramType): DiagramPage {
   const timestamp = Date.now();
@@ -993,6 +994,11 @@ export function getExampleDiagramForType(type: DiagramType): DiagramPage {
           { id: 'gt-e3', sourceNodeId: 'gt-phase3', targetNodeId: 'gt-milestone', sourceAnchor: 'right', targetAnchor: 'left', type: 'straight', lineStyle: 'solid', markerStart: 'none', markerEnd: 'arrow' },
         ],
       };
+
+    case 'gantt-monday':
+      return createMondayGanttExamplePage({
+        pageId: `page-gantt-monday-${timestamp}`,
+      });
 
     // 11. UML - Actors, Classes, and Use Cases
     case 'uml':

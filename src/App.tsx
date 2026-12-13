@@ -27,6 +27,7 @@ import { collaborationService } from './services/collaboration';
 import { AppHeader } from './components/header/AppHeader';
 import { ShapePaletteSidebar } from './components/sidebar/ShapePaletteSidebar';
 import { DiagramCanvas } from './components/canvas/DiagramCanvas';
+import { MondayGanttBoard } from './components/canvas/MondayGanttBoard';
 import { NodeInspector } from './components/inspector/NodeInspector';
 import { VersionHistoryModal } from './components/modals/VersionHistoryModal';
 import { SnapshotComparisonModal } from './components/modals/SnapshotComparisonModal';
@@ -55,6 +56,12 @@ import { THEMES } from './utils/themeConfig';
 import { AggregationsPanel } from './components/aggregations/AggregationsPanel';
 import { collectAggregationsFromPageAndChildren, AggregatedItem, AggregationDataType } from './utils/descriptionAggregation';
 import { createFishboneExamplePage, createFishboneTemplate } from './utils/fishboneBuilder';
+import {
+  addDaysIso,
+  createMondayGanttExamplePage,
+  syncMondayGanttNodeCoords,
+  todayIso,
+} from './utils/mondayGanttBuilder';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 export default function App() {
@@ -638,6 +645,16 @@ export default function App() {
     [document, currentPage, persistDocument]
   );
 
+  const handleUpdatePageNodesAndEdges = useCallback(
+    (newNodes: DiagramNode[], newEdges: DiagramEdge[]) => {
+      const updatedPages = document.pages.map(page =>
+        page.id === currentPage.id ? { ...page, nodes: newNodes, edges: newEdges } : page
+      );
+      persistDocument({ ...document, pages: updatedPages });
+    },
+    [document, currentPage, persistDocument]
+  );
+
   // Update single node
   const handleUpdateSingleNode = useCallback(
     (updatedNode: DiagramNode) => {
@@ -751,6 +768,45 @@ export default function App() {
         y: canvasY,
       };
 
+      // When adding Monday Gantt shapes from sidebar onto a gantt-monday page, wire dates & group parent
+      if (currentPage.diagramType === 'gantt-monday' && templateId.startsWith('gantt-monday-')) {
+        const groups = currentPage.nodes.filter(n => n.type === 'gantt-group');
+        const tasks = currentPage.nodes.filter(
+          n => n.type === 'gantt-task' || n.type === 'gantt-milestone'
+        );
+        if (templateId === 'gantt-monday-group') {
+          newNode.data = {
+            ...(newNode.data || {}),
+            order: groups.length,
+          };
+          const updatedNodes = syncMondayGanttNodeCoords([...currentPage.nodes, newNode]);
+          handleUpdateNodes(updatedNodes);
+          setSelectedNodeId(newNode.id);
+          return;
+        }
+        const targetGroup =
+          groups.find(g => g.id === selectedNodeId) || groups[groups.length - 1];
+        const today = todayIso();
+        const isMilestone = templateId === 'gantt-monday-milestone';
+        newNode.parentId = targetGroup?.id;
+        newNode.data = {
+          ...(newNode.data || {}),
+          startDate: today,
+          endDate: isMilestone ? today : addDaysIso(today, 4),
+          duration: isMilestone ? 1 : 5,
+          isMilestone,
+          order: tasks.length,
+        };
+        if (targetGroup) {
+          const grpColor = targetGroup.data?.color || targetGroup.style?.stroke || '#4088fc';
+          newNode.style = { ...newNode.style, fill: grpColor, stroke: grpColor };
+        }
+        const updatedNodes = syncMondayGanttNodeCoords([...currentPage.nodes, newNode]);
+        handleUpdateNodes(updatedNodes);
+        setSelectedNodeId(newNode.id);
+        return;
+      }
+
       // Mind map nodes default to Gradual Darkening Fill (Change 7)
       if (currentPage.diagramType === 'mindmap') {
         newNode.style = {
@@ -778,7 +834,7 @@ export default function App() {
       setSelectedNodeId(newNode.id);
       setIsInspectorOpen(true);
     },
-    [currentPage, handleUpdateNodes]
+    [currentPage, handleUpdateNodes, selectedNodeId]
   );
 
   // Add or paste an image file into a targeted Image node, selected node, or as a new Image node
@@ -996,6 +1052,13 @@ export default function App() {
           ? createFishboneExamplePage({
               pageId: `page-${Date.now()}`,
               title: title || 'High Customer Churn Rate (Fishbone)',
+              parentId,
+              description: description || undefined,
+            })
+          : diagramType === 'gantt-monday'
+          ? createMondayGanttExamplePage({
+              pageId: `page-${Date.now()}`,
+              title: title || 'Project Roadmap (Monday Gantt)',
               parentId,
               description: description || undefined,
             })
@@ -1397,10 +1460,12 @@ export default function App() {
           return;
         }
 
-        // 3. Otherwise, create a new diagram page for this type (Fishbone gets populated with an example)
+        // 3. Otherwise, create a new diagram page for this type (Fishbone & Monday Gantt get populated with examples)
         const newPage: DiagramPage =
           type === 'fishbone'
             ? createFishboneExamplePage({ pageId: `page-${type}-${Date.now()}` })
+            : type === 'gantt-monday'
+            ? createMondayGanttExamplePage({ pageId: `page-${type}-${Date.now()}` })
             : {
                 id: `page-${type}-${Date.now()}`,
                 title: `${type.toUpperCase()} Diagram`,
@@ -1425,6 +1490,8 @@ export default function App() {
           '#10b981',
           type === 'fishbone'
             ? 'Created Fishbone diagram with example'
+            : type === 'gantt-monday'
+            ? 'Created Monday.com Gantt board with example'
             : `Created empty ${type.toUpperCase()} diagram`
         );
       }, type.toUpperCase());
@@ -2195,7 +2262,32 @@ export default function App() {
           onAddExistingImage={handleAddExistingImage}
         />
 
-        {/* Center: Infinite Interactive Diagram Canvas */}
+        {/* Center: Dedicated Monday.com Gantt Board OR Infinite Interactive Diagram Canvas */}
+        {currentPage.diagramType === 'gantt-monday' ? (
+          <MondayGanttBoard
+            page={currentPage}
+            userRole={userRole}
+            theme={settings.theme}
+            selectedNodeId={selectedNodeId}
+            selectedEdgeId={selectedEdgeId}
+            onSelectNode={nodeId => {
+              setSelectedNodeIds(nodeId ? [nodeId] : []);
+              if (nodeId) setSelectedEdgeId(null);
+            }}
+            onSelectEdge={edgeId => {
+              setSelectedEdgeId(edgeId);
+              if (edgeId) setSelectedNodeIds([]);
+            }}
+            onUpdatePageNodesAndEdges={handleUpdatePageNodesAndEdges}
+            onInspectNode={nodeId => {
+              setSelectedNodeIds([nodeId]);
+              setSelectedEdgeId(null);
+              setIsInspectorOpen(true);
+            }}
+            onOpenChildDiagramModal={handleOpenChildDiagramModal}
+            onNavigateChildDiagram={handleNavigateToChildDiagram}
+          />
+        ) : (
         <DiagramCanvas
           pageId={currentPage.id}
           activeDiagramFilename={activeWs.activeDiagramFilename || 'root.json'}
@@ -2332,6 +2424,7 @@ export default function App() {
             handleAddImageFile(file, { targetNodeId, forceNewNode: !targetNodeId })
           }
         />
+        )}
 
         {/* Right Sidebar: Inspector, Documentation, Comments & Groups (Only displayed when a node or connector is selected) */}
         {isInspectorOpen && (selectedNodes.length > 0 || selectedEdgeId) && (

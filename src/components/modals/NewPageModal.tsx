@@ -58,6 +58,7 @@ export const NewPageModal: React.FC<NewPageModalProps> = ({
     { id: 'fishbone', label: 'Fishbone (Ishikawa Cause & Effect)', category: 'Regulatory & Quality' },
     { id: 'flowchart', label: 'Flowchart (Standard ANSI/ISO)', category: 'Business Process' },
     { id: 'gantt', label: 'Gantt Timeline Schedule', category: 'Project Management' },
+    { id: 'gantt-monday', label: 'Gantt Board (Monday.com Interactive)', category: 'Project Management' },
     { id: 'idef0', label: 'IDEF0 Function Architecture (ICOM)', category: 'Industrial & Engineering' },
     { id: 'mindmap', label: 'Mind Map & Concept Map', category: 'Business Process' },
     { id: 'pert', label: 'PERT Network (Critical Path)', category: 'Project Management' },
