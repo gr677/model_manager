@@ -710,6 +710,251 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
           </div>
           )}
 
+          {/* ERD Foreign Key Mapping & Referential Actions */}
+          {sourceNode?.type === 'erd-entity' && targetNode?.type === 'erd-entity' && (() => {
+            const fkMeta = selectedEdge.erdForeignKey;
+            const childNode =
+              (fkMeta?.childNodeId && (fkMeta.childNodeId === sourceNode.id ? sourceNode : targetNode)) ||
+              targetNode;
+            const parentNode = childNode.id === sourceNode.id ? targetNode : sourceNode;
+            const childColsList: any[] = Array.isArray(childNode.data?.fields) ? childNode.data.fields : [];
+            const parentColsList: any[] = Array.isArray(parentNode.data?.fields) ? parentNode.data.fields : [];
+
+            const updateFkMeta = (patch: Partial<NonNullable<DiagramEdge['erdForeignKey']>>) => {
+              const current = selectedEdge.erdForeignKey || {
+                childNodeId: childNode.id,
+                parentNodeId: parentNode.id,
+                childColumns: [],
+                parentColumns: [],
+              };
+              onUpdateEdge?.({
+                ...selectedEdge,
+                erdForeignKey: {
+                  ...current,
+                  childNodeId: patch.childNodeId ?? current.childNodeId ?? childNode.id,
+                  parentNodeId: patch.parentNodeId ?? current.parentNodeId ?? parentNode.id,
+                  childColumns: patch.childColumns ?? current.childColumns,
+                  parentColumns: patch.parentColumns ?? current.parentColumns,
+                  constraintName:
+                    patch.constraintName !== undefined ? patch.constraintName : current.constraintName,
+                  onDelete: patch.onDelete !== undefined ? patch.onDelete : current.onDelete,
+                  onUpdate: patch.onUpdate !== undefined ? patch.onUpdate : current.onUpdate,
+                },
+              });
+            };
+
+            const REF_ACTIONS = ['', 'CASCADE', 'SET NULL', 'RESTRICT', 'NO ACTION', 'SET DEFAULT'];
+
+            return (
+              <div
+                className={`p-2.5 rounded-xl border space-y-2 ${
+                  themeDef.isDark
+                    ? 'bg-slate-950/70 border-sky-500/30 text-slate-200'
+                    : 'bg-sky-50/70 border-sky-200 text-slate-800'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[10px] uppercase font-mono font-bold text-sky-400 flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5" />
+                    <span>Foreign Key Constraint</span>
+                  </label>
+                  <button
+                    type="button"
+                    disabled={isReadOnly}
+                    onClick={() =>
+                      updateFkMeta({
+                        childNodeId: parentNode.id,
+                        parentNodeId: childNode.id,
+                        childColumns: fkMeta?.parentColumns || [],
+                        parentColumns: fkMeta?.childColumns || [],
+                      })
+                    }
+                    className={`px-1.5 py-0.5 rounded text-[9px] font-mono border cursor-pointer transition-colors flex items-center gap-1 ${
+                      themeDef.isDark
+                        ? 'bg-slate-900 border-slate-700 text-slate-300 hover:border-sky-500'
+                        : 'bg-white border-slate-300 text-slate-700 hover:border-sky-500'
+                    }`}
+                    title="Swap which table holds the Foreign Key vs Primary Key"
+                  >
+                    <ArrowLeftRight className="w-2.5 h-2.5 text-sky-400" />
+                    <span>Swap FK Owner</span>
+                  </button>
+                </div>
+
+                <div className="text-[10px] font-mono opacity-80 truncate">
+                  {childNode.data?.tableName || childNode.label} ➔ {parentNode.data?.tableName || parentNode.label}
+                </div>
+
+                {/* Constraint Name */}
+                <div>
+                  <span className={`text-[9px] font-mono uppercase block mb-0.5 ${themeDef.textMutedClass}`}>
+                    Constraint Name
+                  </span>
+                  <input
+                    type="text"
+                    disabled={isReadOnly}
+                    value={fkMeta?.constraintName || ''}
+                    onChange={e => updateFkMeta({ constraintName: e.target.value || undefined })}
+                    placeholder={`fk_${(childNode.data?.tableName || childNode.label).toLowerCase()}_...`}
+                    className={`w-full px-2 py-1 rounded border text-[11px] font-mono focus:outline-none focus:border-sky-500 ${
+                      themeDef.isDark
+                        ? 'bg-slate-900 border-slate-800 text-slate-100'
+                        : 'bg-white border-slate-300 text-slate-800'
+                    }`}
+                  />
+                </div>
+
+                {/* Child FK Column(s) & Parent Referenced Column(s) */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <span className={`text-[9px] font-mono uppercase block mb-0.5 ${themeDef.textMutedClass}`}>
+                      FK Col ({childNode.data?.tableName || childNode.label})
+                    </span>
+                    {childColsList.length > 0 && (fkMeta?.childColumns?.length || 0) <= 1 ? (
+                      <select
+                        disabled={isReadOnly}
+                        value={fkMeta?.childColumns?.[0] || ''}
+                        onChange={e =>
+                          updateFkMeta({
+                            childColumns: e.target.value ? [e.target.value] : [],
+                          })
+                        }
+                        className={`w-full px-1.5 py-1 rounded border text-[11px] font-mono focus:outline-none focus:border-sky-500 ${
+                          themeDef.isDark
+                            ? 'bg-slate-900 border-slate-800 text-slate-100'
+                            : 'bg-white border-slate-300 text-slate-800'
+                        }`}
+                      >
+                        <option value="">Auto-detect</option>
+                        {childColsList.map((c: any, idx: number) => (
+                          <option key={idx} value={c.name}>
+                            {c.name} {c.isFk ? '(FK)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        disabled={isReadOnly}
+                        value={(fkMeta?.childColumns || []).join(', ')}
+                        onChange={e =>
+                          updateFkMeta({
+                            childColumns: e.target.value
+                              .split(',')
+                              .map(s => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        placeholder="col_a, col_b"
+                        className={`w-full px-1.5 py-1 rounded border text-[11px] font-mono focus:outline-none focus:border-sky-500 ${
+                          themeDef.isDark
+                            ? 'bg-slate-900 border-slate-800 text-slate-100'
+                            : 'bg-white border-slate-300 text-slate-800'
+                        }`}
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <span className={`text-[9px] font-mono uppercase block mb-0.5 ${themeDef.textMutedClass}`}>
+                      Ref Col ({parentNode.data?.tableName || parentNode.label})
+                    </span>
+                    {parentColsList.length > 0 && (fkMeta?.parentColumns?.length || 0) <= 1 ? (
+                      <select
+                        disabled={isReadOnly}
+                        value={fkMeta?.parentColumns?.[0] || ''}
+                        onChange={e =>
+                          updateFkMeta({
+                            parentColumns: e.target.value ? [e.target.value] : [],
+                          })
+                        }
+                        className={`w-full px-1.5 py-1 rounded border text-[11px] font-mono focus:outline-none focus:border-sky-500 ${
+                          themeDef.isDark
+                            ? 'bg-slate-900 border-slate-800 text-slate-100'
+                            : 'bg-white border-slate-300 text-slate-800'
+                        }`}
+                      >
+                        <option value="">Auto (PK)</option>
+                        {parentColsList.map((c: any, idx: number) => (
+                          <option key={idx} value={c.name}>
+                            {c.name} {c.isPk ? '(PK)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        disabled={isReadOnly}
+                        value={(fkMeta?.parentColumns || []).join(', ')}
+                        onChange={e =>
+                          updateFkMeta({
+                            parentColumns: e.target.value
+                              .split(',')
+                              .map(s => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        placeholder="pk_a, pk_b"
+                        className={`w-full px-1.5 py-1 rounded border text-[11px] font-mono focus:outline-none focus:border-sky-500 ${
+                          themeDef.isDark
+                            ? 'bg-slate-900 border-slate-800 text-slate-100'
+                            : 'bg-white border-slate-300 text-slate-800'
+                        }`}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* ON DELETE / ON UPDATE Referential Actions */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div>
+                    <span className={`text-[9px] font-mono uppercase block mb-0.5 ${themeDef.textMutedClass}`}>
+                      ON DELETE
+                    </span>
+                    <select
+                      disabled={isReadOnly}
+                      value={fkMeta?.onDelete || ''}
+                      onChange={e => updateFkMeta({ onDelete: e.target.value || undefined })}
+                      className={`w-full px-1.5 py-1 rounded border text-[11px] font-mono focus:outline-none focus:border-sky-500 ${
+                        themeDef.isDark
+                          ? 'bg-slate-900 border-slate-800 text-slate-100'
+                          : 'bg-white border-slate-300 text-slate-800'
+                      }`}
+                    >
+                      {REF_ACTIONS.map(act => (
+                        <option key={act || 'none'} value={act}>
+                          {act || 'Default'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <span className={`text-[9px] font-mono uppercase block mb-0.5 ${themeDef.textMutedClass}`}>
+                      ON UPDATE
+                    </span>
+                    <select
+                      disabled={isReadOnly}
+                      value={fkMeta?.onUpdate || ''}
+                      onChange={e => updateFkMeta({ onUpdate: e.target.value || undefined })}
+                      className={`w-full px-1.5 py-1 rounded border text-[11px] font-mono focus:outline-none focus:border-sky-500 ${
+                        themeDef.isDark
+                          ? 'bg-slate-900 border-slate-800 text-slate-100'
+                          : 'bg-white border-slate-300 text-slate-800'
+                      }`}
+                    >
+                      {REF_ACTIONS.map(act => (
+                        <option key={act || 'none'} value={act}>
+                          {act || 'Default'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Line Start Marker (Source End / Cardinality) */}
           <div>
             <label className={`text-[10px] uppercase font-mono font-bold block mb-1.5 ${themeDef.textMutedClass}`}>

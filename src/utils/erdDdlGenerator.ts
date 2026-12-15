@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { DiagramEdge, DiagramNode } from '../types/diagram';
+import { DiagramEdge, DiagramNode, ErdForeignKeyMetadata } from '../types/diagram';
 
 export type SqlDialect = 'postgresql' | 'mysql' | 'sqlite' | 'sqlserver' | 'ansi';
 export type ForeignKeyStyle = 'alter' | 'inline';
@@ -453,6 +453,7 @@ export function generateDdlFromErd(
     markerStart?: string;
     markerEnd?: string;
     cardinality?: { source?: string; target?: string };
+    erdForeignKey?: ErdForeignKeyMetadata;
   }
 
   const normalizedEdges: NormalizedRelEdge[] = [];
@@ -467,6 +468,7 @@ export function generateDdlFromErd(
         markerStart: edge.markerStart,
         markerEnd: edge.markerEnd,
         cardinality: edge.cardinality,
+        erdForeignKey: edge.erdForeignKey,
       });
     }
   }
@@ -522,6 +524,75 @@ export function generateDdlFromErd(
     const srcTable = tableByNodeId.get(edge.sourceNodeId);
     const tgtTable = tableByNodeId.get(edge.targetNodeId);
     if (!srcTable || !tgtTable) continue;
+
+    // 3a. Lossless structured FK metadata path (from DDL import or Inspector FK editor)
+    const metaFk = edge.erdForeignKey;
+    if (metaFk && metaFk.childColumns.length > 0 && metaFk.parentColumns.length > 0) {
+      const resolvedChild =
+        (metaFk.childNodeId && tableByNodeId.get(metaFk.childNodeId)) || tgtTable;
+      const resolvedParent =
+        (metaFk.parentNodeId && tableByNodeId.get(metaFk.parentNodeId)) || srcTable;
+
+      const resolvedChildCols = metaFk.childColumns
+        .map(rawCol => {
+          const sanitized = sanitizeIdentifier(rawCol, '');
+          if (!sanitized) return '';
+          const match = resolvedChild.columns.find(
+            c => c.name.toLowerCase() === sanitized.toLowerCase()
+          );
+          if (match) {
+            match.isFk = true;
+            return match.name;
+          }
+          return sanitized;
+        })
+        .filter(Boolean);
+
+      const resolvedParentCols = metaFk.parentColumns
+        .map(rawCol => {
+          const sanitized = sanitizeIdentifier(rawCol, '');
+          if (!sanitized) return '';
+          const match = resolvedParent.columns.find(
+            c => c.name.toLowerCase() === sanitized.toLowerCase()
+          );
+          return match ? match.name : sanitized;
+        })
+        .filter(Boolean);
+
+      if (resolvedChildCols.length > 0 && resolvedParentCols.length > 0) {
+        const alignedParentCols =
+          resolvedChildCols.length === resolvedParentCols.length
+            ? resolvedParentCols
+            : resolvedParentCols.slice(0, resolvedChildCols.length);
+
+        const sig = `${resolvedChild.name.toLowerCase()}(${resolvedChildCols.join(',').toLowerCase()})->${resolvedParent.name.toLowerCase()}(${alignedParentCols.join(',').toLowerCase()})`;
+        if (!uniqueFkSignatures.has(sig)) {
+          uniqueFkSignatures.add(sig);
+          const rawConstraintBase =
+            metaFk.constraintName?.trim() ||
+            (edge.label && /^[A-Za-z_][A-Za-z0-9_]*$/.test(edge.label.trim())
+              ? edge.label.trim()
+              : `fk_${resolvedChild.name}_${resolvedChildCols[0]}`);
+
+          const fkModel: DdlForeignKeyModel = {
+            constraintName: reserveConstraintName(rawConstraintBase),
+            sourceTable: resolvedChild.name,
+            sourceSchema: resolvedChild.schema,
+            sourceColumns: resolvedChildCols,
+            targetTable: resolvedParent.name,
+            targetSchema: resolvedParent.schema,
+            targetColumns: alignedParentCols,
+            onDelete: metaFk.onDelete,
+            onUpdate: metaFk.onUpdate,
+            inferred: false,
+          };
+
+          resolvedChild.foreignKeys.push(fkModel);
+          allForeignKeys.push(fkModel);
+        }
+        continue;
+      }
+    }
 
     // Check explicit "fk_col ➔ pk_col" or "fk_col -> pk_col" label produced by erdSqlParser or manual edits
     const arrowMatch = edge.label?.match(/^\s*([A-Za-z0-9_]+)\s*(?:➔|->|=>)\s*([A-Za-z0-9_]+)\s*$/);
@@ -891,6 +962,20 @@ export function generateDdlFromErd(
       }
     }
 
+    const formatRefActions = (fk: DdlForeignKeyModel): string => {
+      const clauses: string[] = [];
+      const adaptAction = (act: string): string => {
+        const norm = act.trim().replace(/\s+/g, ' ').toUpperCase();
+        if (options.dialect === 'sqlserver' && norm === 'RESTRICT') {
+          return 'NO ACTION';
+        }
+        return norm;
+      };
+      if (fk.onDelete) clauses.push(`ON DELETE ${adaptAction(fk.onDelete)}`);
+      if (fk.onUpdate) clauses.push(`ON UPDATE ${adaptAction(fk.onUpdate)}`);
+      return clauses.length > 0 ? ` ${clauses.join(' ')}` : '';
+    };
+
     // Inline Foreign Keys (when inline mode or SQLite)
     if (effectiveFkStyle === 'inline' && tbl.foreignKeys.length > 0) {
       for (const fk of tbl.foreignKeys) {
@@ -905,11 +990,10 @@ export function generateDdlFromErd(
           options
         );
         const cName = quoteIdent(fk.constraintName, options.dialect, options.quoteIdentifiers);
-        if (options.dialect === 'sqlite') {
-          bodyLines.push(`    CONSTRAINT ${cName} FOREIGN KEY (${srcCols}) REFERENCES ${parentRef} (${tgtCols})`);
-        } else {
-          bodyLines.push(`    CONSTRAINT ${cName} FOREIGN KEY (${srcCols}) REFERENCES ${parentRef} (${tgtCols})`);
-        }
+        const actionClause = formatRefActions(fk);
+        bodyLines.push(
+          `    CONSTRAINT ${cName} FOREIGN KEY (${srcCols}) REFERENCES ${parentRef} (${tgtCols})${actionClause}`
+        );
       }
     }
 
@@ -947,10 +1031,21 @@ export function generateDdlFromErd(
         .map(c => quoteIdent(c, options.dialect, options.quoteIdentifiers))
         .join(', ');
       const cName = quoteIdent(fk.constraintName, options.dialect, options.quoteIdentifiers);
+      const clauses: string[] = [];
+      const adaptAction = (act: string): string => {
+        const norm = act.trim().replace(/\s+/g, ' ').toUpperCase();
+        if (options.dialect === 'sqlserver' && norm === 'RESTRICT') {
+          return 'NO ACTION';
+        }
+        return norm;
+      };
+      if (fk.onDelete) clauses.push(`ON DELETE ${adaptAction(fk.onDelete)}`);
+      if (fk.onUpdate) clauses.push(`ON UPDATE ${adaptAction(fk.onUpdate)}`);
+      const actionSuffix = clauses.length > 0 ? `\n    ${clauses.join('\n    ')}` : '';
 
       lines.push(`ALTER TABLE ${childRef}`);
       lines.push(`    ADD CONSTRAINT ${cName} FOREIGN KEY (${srcCols})`);
-      lines.push(`    REFERENCES ${parentRef} (${tgtCols});`);
+      lines.push(`    REFERENCES ${parentRef} (${tgtCols})${actionSuffix};`);
       lines.push('');
     }
   }

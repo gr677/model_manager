@@ -191,6 +191,16 @@ export type EdgeMarkerType =
   | 'circle'
   | 'icom-arrow';
 
+export interface ErdForeignKeyMetadata {
+  constraintName?: string;
+  childNodeId?: string;
+  parentNodeId?: string;
+  childColumns: string[];
+  parentColumns: string[];
+  onDelete?: string;
+  onUpdate?: string;
+}
+
 export interface DiagramEdge {
   id: string;
   sourceNodeId: string;
@@ -210,6 +220,7 @@ export interface DiagramEdge {
   strokeWidth?: number;
   midOffset?: number; // Custom position for movable orthogonal line segments
   waypoints?: { x: number; y: number }[]; // Custom intermediate corner vertices for multi-corner routing
+  erdForeignKey?: ErdForeignKeyMetadata; // Structured FK column mapping & referential actions
 }
 
 export interface DiagramPage {

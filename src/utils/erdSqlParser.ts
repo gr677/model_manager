@@ -192,6 +192,24 @@ export function extractSchema(raw: string): string | undefined {
   return undefined;
 }
 
+function normalizeReferentialAction(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  return raw.trim().replace(/\s+/g, ' ').toUpperCase();
+}
+
+function extractReferentialActions(clause: string): { onDelete?: string; onUpdate?: string } {
+  const delMatch = clause.match(
+    /\bON\s+DELETE\s+(SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION|CASCADE|RESTRICT)\b/i
+  );
+  const updMatch = clause.match(
+    /\bON\s+UPDATE\s+(SET\s+NULL|SET\s+DEFAULT|NO\s+ACTION|CASCADE|RESTRICT)\b/i
+  );
+  return {
+    onDelete: delMatch ? normalizeReferentialAction(delMatch[1]) : undefined,
+    onUpdate: updMatch ? normalizeReferentialAction(updMatch[1]) : undefined,
+  };
+}
+
 /**
  * Parses comma-separated items inside a parenthesized list (e.g. column definitions in CREATE TABLE).
  */
@@ -297,17 +315,24 @@ function parseColumnDef(def: string, tableKey: string): { column?: ParsedColumn;
   const isExplicitNull = /\bNULL\b/i.test(upperConstraints) && !isExplicitNotNull;
   const isNullable = isPk ? false : isExplicitNull ? true : !isExplicitNotNull;
 
-  // Check for inline REFERENCES target_table(col)
+  // Check for inline [CONSTRAINT name] REFERENCES target_table(col) [ON DELETE ...] [ON UPDATE ...]
   let inlineFk: ParsedForeignKey | undefined;
-  const refMatch = constraintsStr.match(/REFERENCES\s+([A-Za-z0-9_."]+)\s*(?:\(([^)]+)\))?/i);
+  const refMatch = constraintsStr.match(
+    /(?:CONSTRAINT\s+([A-Za-z0-9_."`\[\]]+)\s+)?REFERENCES\s+([A-Za-z0-9_."`\[\]]+)\s*(?:\(([^)]+)\))?([\s\S]*)$/i
+  );
   if (refMatch) {
-    const targetTable = cleanIdentifier(refMatch[1]);
-    const targetCol = refMatch[2] ? cleanIdentifier(refMatch[2]) : colName;
+    const constraintName = refMatch[1] ? cleanIdentifier(refMatch[1]) : undefined;
+    const targetTable = cleanIdentifier(refMatch[2]);
+    const targetCol = refMatch[3] ? cleanIdentifier(refMatch[3]) : colName;
+    const actions = extractReferentialActions(refMatch[4] || '');
     inlineFk = {
+      constraintName,
       sourceTable: tableKey,
       sourceColumns: [colName],
       targetTable,
       targetColumns: [targetCol],
+      onDelete: actions.onDelete,
+      onUpdate: actions.onUpdate,
     };
   }
 
@@ -493,9 +518,9 @@ function processAlterTableStatement(stmt: string, ctx: AlterExecutionContext): b
       continue;
     }
 
-    // 5. ADD [CONSTRAINT name] FOREIGN KEY (src) REFERENCES target [(tcols)]
+    // 5. ADD [CONSTRAINT name] FOREIGN KEY (src) REFERENCES target [(tcols)] [ON DELETE ...] [ON UPDATE ...]
     const addFkMatch = trimmedAction.match(
-      /^ADD(?:\s+CONSTRAINT\s+([A-Za-z0-9_."`\[\]]+))?\s+FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+([A-Za-z0-9_."`\[\]]+)\s*(?:\(([^)]+)\))?(?:[\s\S]*)/i
+      /^ADD(?:\s+CONSTRAINT\s+([A-Za-z0-9_."`\[\]]+))?\s+FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+([A-Za-z0-9_."`\[\]]+)\s*(?:\(([^)]+)\))?([\s\S]*)$/i
     );
     if (addFkMatch) {
       const constraintName = addFkMatch[1] ? cleanIdentifier(addFkMatch[1]) : undefined;
@@ -504,6 +529,7 @@ function processAlterTableStatement(stmt: string, ctx: AlterExecutionContext): b
       const targetCols = addFkMatch[4]
         ? addFkMatch[4].split(',').map(c => cleanIdentifier(c)).filter(Boolean)
         : srcCols;
+      const actions = extractReferentialActions(addFkMatch[5] || '');
 
       const fkObj: ParsedForeignKey = {
         constraintName,
@@ -511,6 +537,8 @@ function processAlterTableStatement(stmt: string, ctx: AlterExecutionContext): b
         sourceColumns: srcCols,
         targetTable,
         targetColumns: targetCols,
+        onDelete: actions.onDelete,
+        onUpdate: actions.onUpdate,
       };
       table.foreignKeys.push(fkObj);
       for (const srcCol of srcCols) {
@@ -862,13 +890,14 @@ export function parseErwinPostgresSql(sqlText: string): ParseSqlResult {
         }
 
         const fkMatch = trimmedDef.match(
-          /(?:CONSTRAINT\s+([A-Za-z0-9_."`\[\]]+)\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+([A-Za-z0-9_."`\[\]]+)\s*\(([^)]+)\)(?:\s+ON\s+DELETE\s+([A-Za-z\s]+))?(?:\s+ON\s+UPDATE\s+([A-Za-z\s]+))?/i
+          /(?:CONSTRAINT\s+([A-Za-z0-9_."`\[\]]+)\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+([A-Za-z0-9_."`\[\]]+)\s*\(([^)]+)\)([\s\S]*)$/i
         );
         if (fkMatch) {
           const constraintName = fkMatch[1] ? cleanIdentifier(fkMatch[1]) : undefined;
           const srcCols = fkMatch[2].split(',').map(c => cleanIdentifier(c));
           const targetTable = cleanIdentifier(fkMatch[3]);
           const targetCols = fkMatch[4].split(',').map(c => cleanIdentifier(c));
+          const actions = extractReferentialActions(fkMatch[5] || '');
 
           const fkObj: ParsedForeignKey = {
             constraintName,
@@ -876,8 +905,8 @@ export function parseErwinPostgresSql(sqlText: string): ParseSqlResult {
             sourceColumns: srcCols,
             targetTable,
             targetColumns: targetCols,
-            onDelete: fkMatch[5]?.trim(),
-            onUpdate: fkMatch[6]?.trim(),
+            onDelete: actions.onDelete,
+            onUpdate: actions.onUpdate,
           };
 
           table.foreignKeys.push(fkObj);
@@ -1122,15 +1151,18 @@ export function applySqlChangesToErd(
           continue;
         }
         const fkMatch = trimmedDef.match(
-          /(?:CONSTRAINT\s+([A-Za-z0-9_."`\[\]]+)\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+([A-Za-z0-9_."`\[\]]+)\s*\(([^)]+)\)/i
+          /(?:CONSTRAINT\s+([A-Za-z0-9_."`\[\]]+)\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+([A-Za-z0-9_."`\[\]]+)\s*\(([^)]+)\)([\s\S]*)$/i
         );
         if (fkMatch) {
+          const actions = extractReferentialActions(fkMatch[5] || '');
           const fkObj: ParsedForeignKey = {
             constraintName: fkMatch[1] ? cleanIdentifier(fkMatch[1]) : undefined,
             sourceTable: tableName,
             sourceColumns: fkMatch[2].split(',').map(c => cleanIdentifier(c)),
             targetTable: cleanIdentifier(fkMatch[3]),
             targetColumns: fkMatch[4].split(',').map(c => cleanIdentifier(c)),
+            onDelete: actions.onDelete,
+            onUpdate: actions.onUpdate,
           };
           parsedNew.foreignKeys.push(fkObj);
           newForeignKeys.push(fkObj);
@@ -1187,13 +1219,21 @@ export function applySqlChangesToErd(
           const beforeLen = workingEdges.length;
           workingEdges = workingEdges.filter(edge => {
             if (edge.sourceNodeId !== ent.nodeId && edge.targetNodeId !== ent.nodeId) return true;
-            if (constraintName && edge.label?.toLowerCase() === constraintName.toLowerCase()) {
+            if (
+              constraintName &&
+              (edge.label?.toLowerCase() === constraintName.toLowerCase() ||
+                edge.erdForeignKey?.constraintName?.toLowerCase() === constraintName.toLowerCase())
+            ) {
               return false;
             }
             if (
               droppedCol &&
               (edge.targetNodeId === ent.nodeId || edge.sourceNodeId === ent.nodeId) &&
-              edge.label?.toLowerCase().startsWith(`${droppedCol.toLowerCase()} ➔`)
+              (edge.label?.toLowerCase().startsWith(`${droppedCol.toLowerCase()} ➔`) ||
+                (edge.erdForeignKey?.childNodeId === ent.nodeId &&
+                  edge.erdForeignKey.childColumns.some(
+                    c => c.toLowerCase() === droppedCol.toLowerCase()
+                  )))
             ) {
               return false;
             }
@@ -1205,13 +1245,26 @@ export function applySqlChangesToErd(
           const ent = entityMap.get(tblName.toLowerCase());
           if (!ent) return;
           workingEdges = workingEdges.map(edge => {
-            if (
-              (edge.targetNodeId === ent.nodeId || edge.sourceNodeId === ent.nodeId) &&
-              edge.label?.toLowerCase().startsWith(`${oldCol.toLowerCase()} ➔`)
-            ) {
-              return { ...edge, label: edge.label.replace(new RegExp(`^${oldCol}`, 'i'), newCol) };
+            if (edge.targetNodeId !== ent.nodeId && edge.sourceNodeId !== ent.nodeId) return edge;
+            let nextLabel = edge.label;
+            if (nextLabel?.toLowerCase().startsWith(`${oldCol.toLowerCase()} ➔`)) {
+              nextLabel = nextLabel.replace(new RegExp(`^${oldCol}`, 'i'), newCol);
             }
-            return edge;
+            let nextFk = edge.erdForeignKey;
+            if (nextFk) {
+              const isChild = nextFk.childNodeId ? nextFk.childNodeId === ent.nodeId : edge.targetNodeId === ent.nodeId;
+              const isParent = nextFk.parentNodeId ? nextFk.parentNodeId === ent.nodeId : edge.sourceNodeId === ent.nodeId;
+              nextFk = {
+                ...nextFk,
+                childColumns: isChild
+                  ? nextFk.childColumns.map(c => (c.toLowerCase() === oldCol.toLowerCase() ? newCol : c))
+                  : nextFk.childColumns,
+                parentColumns: isParent
+                  ? nextFk.parentColumns.map(c => (c.toLowerCase() === oldCol.toLowerCase() ? newCol : c))
+                  : nextFk.parentColumns,
+              };
+            }
+            return { ...edge, label: nextLabel, erdForeignKey: nextFk };
           });
         },
         onChange: (tblName, description) => {
@@ -1388,12 +1441,24 @@ export function applySqlChangesToErd(
   const rawNewEdges = createErdEdges(newForeignKeys, tablePositions, activeTablesMap);
   let edgeAddedCount = 0;
   for (const ne of rawNewEdges) {
-    const duplicate = workingEdges.some(
-      existing =>
+    const neFkCols = (ne.erdForeignKey?.childColumns || []).join(',').toLowerCase();
+    const duplicate = workingEdges.some(existing => {
+      if (
         existing.sourceNodeId === ne.sourceNodeId &&
         existing.targetNodeId === ne.targetNodeId &&
         (existing.label || '').toLowerCase() === (ne.label || '').toLowerCase()
-    );
+      ) {
+        return true;
+      }
+      if (existing.erdForeignKey && ne.erdForeignKey) {
+        return (
+          existing.erdForeignKey.childNodeId === ne.erdForeignKey.childNodeId &&
+          existing.erdForeignKey.parentNodeId === ne.erdForeignKey.parentNodeId &&
+          existing.erdForeignKey.childColumns.join(',').toLowerCase() === neFkCols
+        );
+      }
+      return false;
+    });
     if (!duplicate) {
       workingEdges.push(ne);
       edgeAddedCount++;
@@ -1675,6 +1740,15 @@ function createErdEdges(
       },
       color: '#0284c7',
       strokeWidth: 2,
+      erdForeignKey: {
+        constraintName: fk.constraintName,
+        childNodeId: childPos.nodeId,
+        parentNodeId: parentPos.nodeId,
+        childColumns: [...fk.sourceColumns],
+        parentColumns: [...fk.targetColumns],
+        ...(fk.onDelete ? { onDelete: fk.onDelete } : {}),
+        ...(fk.onUpdate ? { onUpdate: fk.onUpdate } : {}),
+      },
     };
 
     edges.push(edge);
