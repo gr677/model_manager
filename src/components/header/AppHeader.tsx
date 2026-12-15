@@ -49,6 +49,7 @@ import {
   RotateCw,
   TrendingUp,
   Printer,
+  Code2,
 } from 'lucide-react';
 import { THEMES } from '../../utils/themeConfig';
 import { workspaceService } from '../../services/workspaceService';
@@ -72,6 +73,7 @@ interface AppHeaderProps {
   onOpenWorkspaceModal: () => void;
   onOpenSettingsModal: () => void;
   onOpenImportSqlModal?: () => void;
+  onOpenGenerateDdlModal?: () => void;
   onOpenImportLegacyJsonModal?: () => void;
   onOpenGenerateMindmapModal?: () => void;
   onOpenGenerateFlowchartModal?: () => void;
@@ -121,6 +123,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onOpenWorkspaceModal,
   onOpenSettingsModal,
   onOpenImportSqlModal,
+  onOpenGenerateDdlModal,
   onOpenImportLegacyJsonModal,
   onOpenGenerateMindmapModal,
   onOpenGenerateFlowchartModal,
@@ -600,7 +603,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
 
       {/* Right: Gallery, Tools Menu, Settings & Theme */}
       <div className="flex items-center gap-2">
-        {/* Dedicated ERD SQL Import Button (Visible when on an ERD diagram) */}
+        {/* Dedicated ERD SQL Import & Generate DDL Buttons (Visible when on an ERD diagram) */}
         {currentPage.diagramType === 'erd' && onOpenImportSqlModal && (
           <button
             onClick={onOpenImportSqlModal}
@@ -610,6 +613,17 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             <Database className="w-3.5 h-3.5" />
             <span>Import SQL</span>
             <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-black/25">ERwin</span>
+          </button>
+        )}
+        {(currentPage.diagramType === 'erd' || currentPage.nodes.some(n => n.type === 'erd-entity')) && onOpenGenerateDdlModal && (
+          <button
+            onClick={onOpenGenerateDdlModal}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold cursor-pointer transition-all shadow-md shadow-emerald-600/30 shrink-0 animate-in fade-in"
+            title="Generate SQL DDL (PostgreSQL, MySQL, SQLite, SQL Server, ANSI) from this ERD"
+          >
+            <Code2 className="w-3.5 h-3.5" />
+            <span>Generate DDL</span>
+            <span className="text-[9px] font-mono px-1 py-0.2 rounded bg-black/25">SQL</span>
           </button>
         )}
 
@@ -1142,6 +1156,26 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                     <span>Import SQL (ERwin/Postgres)</span>
                   </div>
                   <span className="text-[9px] font-mono px-1.5 py-0.2 bg-sky-500/15 text-sky-400 rounded">SQL</span>
+                </button>
+              )}
+
+              {/* Generate SQL DDL from ERD */}
+              {onOpenGenerateDdlModal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsToolsDropdownOpen(false);
+                    onOpenGenerateDdlModal();
+                  }}
+                  className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
+                    isDark ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <Code2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Generate SQL DDL (from ERD)</span>
+                  </div>
+                  <span className="text-[9px] font-mono px-1.5 py-0.2 bg-emerald-500/15 text-emerald-400 rounded">DDL</span>
                 </button>
               )}
 

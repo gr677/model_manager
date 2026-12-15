@@ -58,6 +58,7 @@ import {
   Columns3,
   UserCheck,
   ClipboardPaste,
+  Code2,
 } from 'lucide-react';
 import { THEMES } from '../../utils/themeConfig';
 import { WorkspaceDropdown } from './WorkspaceDropdown';
@@ -81,6 +82,7 @@ interface ShapePaletteSidebarProps {
   onSelectTemplate: (templateId: string) => void;
   onOpenGallery: () => void;
   onOpenImportSqlModal?: () => void;
+  onOpenGenerateDdlModal?: () => void;
   onLoadDiagram?: (doc: DiagramDocument, filename?: string, workspaceId?: string) => void;
   onAddImageFile?: (file: File) => void;
   onAddExistingImage?: (img: { filename: string; url: string; size: number }) => void;
@@ -99,6 +101,7 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
   onSelectTemplate,
   onOpenGallery,
   onOpenImportSqlModal,
+  onOpenGenerateDdlModal,
   onLoadDiagram,
   onAddImageFile,
   onAddExistingImage,
@@ -645,8 +648,8 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
 
       {/* Shapes list */}
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-        {/* ERD SQL Import Card (When on an ERD diagram or ERD filter) */}
-        {(currentDiagramType === 'erd' || selectedCategory === 'erd') && onOpenImportSqlModal && (
+        {/* ERD SQL Import & DDL Generation Card (When on an ERD diagram or ERD filter) */}
+        {(currentDiagramType === 'erd' || selectedCategory === 'erd') && (onOpenImportSqlModal || onOpenGenerateDdlModal) && (
           <div
             className={`p-2.5 rounded-xl border mb-1.5 transition-all shadow-xs ${
               themeDef.isDark
@@ -657,23 +660,39 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
             <div className="flex items-center justify-between mb-1">
               <span className="text-[10px] font-mono uppercase font-bold text-sky-400 flex items-center gap-1.5">
                 <Database className="w-3.5 h-3.5 text-sky-400" />
-                ERwin SQL Import
+                ERD SQL &amp; DDL
               </span>
               <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-sky-500/20 text-sky-300 font-semibold">
-                PostgreSQL
+                SQL
               </span>
             </div>
             <p className="text-[10px] leading-relaxed opacity-75 mb-2">
-              Upload ERwin PostgreSQL DDL (.sql) to automatically populate entity tables &amp; foreign keys.
+              Import ERwin / Postgres SQL into entities, or generate SQL DDL from your ERD schema.
             </p>
-            <button
-              type="button"
-              onClick={onOpenImportSqlModal}
-              className="w-full py-1.5 px-2 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-xs font-semibold cursor-pointer transition-all flex items-center justify-center gap-1.5 shadow-sm shadow-sky-600/30"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Import SQL File</span>
-            </button>
+            <div className="grid grid-cols-2 gap-1.5">
+              {onOpenImportSqlModal && (
+                <button
+                  type="button"
+                  onClick={onOpenImportSqlModal}
+                  className="py-1.5 px-2 bg-sky-600 hover:bg-sky-500 text-white rounded-lg text-[11px] font-semibold cursor-pointer transition-all flex items-center justify-center gap-1 shadow-sm shadow-sky-600/30"
+                  title="Upload ERwin PostgreSQL DDL (.sql) to populate entity tables"
+                >
+                  <Upload className="w-3 h-3 shrink-0" />
+                  <span className="truncate">Import SQL</span>
+                </button>
+              )}
+              {onOpenGenerateDdlModal && (
+                <button
+                  type="button"
+                  onClick={onOpenGenerateDdlModal}
+                  className="py-1.5 px-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-semibold cursor-pointer transition-all flex items-center justify-center gap-1 shadow-sm shadow-emerald-600/30"
+                  title="Generate SQL DDL from current ERD diagram"
+                >
+                  <Code2 className="w-3 h-3 shrink-0" />
+                  <span className="truncate">Generate DDL</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -756,19 +775,30 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
             workspaceImagesList.map(img => (
               <div
                 key={img.filename}
+                draggable={!isReadOnly}
+                onDragStart={e => {
+                  if (isReadOnly) return;
+                  e.dataTransfer.setData('application/x-existing-image', JSON.stringify(img));
+                  e.dataTransfer.effectAllowed = 'copy';
+                }}
                 onClick={() => {
+                  if (isReadOnly) return;
                   onAddExistingImage?.(img);
                   setShowImagesDrawer(false);
                 }}
-                className={`flex items-center justify-between p-1.5 rounded-lg border cursor-pointer transition-all hover:scale-[1.01] ${
+                className={`flex items-center justify-between p-1.5 rounded-lg border transition-all ${
+                  isReadOnly
+                    ? 'opacity-50 cursor-not-allowed'
+                    : 'cursor-grab active:cursor-grabbing hover:scale-[1.01]'
+                } ${
                   themeDef.isDark
                     ? 'bg-slate-950 hover:bg-slate-800 border-slate-800 text-slate-200'
                     : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800'
                 }`}
-                title="Click to add this image to canvas or selected node"
+                title="Drag onto canvas or click to add this image"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <img src={img.url} alt={img.filename} className="w-7 h-7 rounded object-cover shrink-0" />
+                  <img src={img.url} alt={img.filename} className="w-7 h-7 rounded object-cover shrink-0 pointer-events-none" />
                   <div className="truncate min-w-0">
                     <div className="text-[11px] font-mono truncate font-semibold">{img.filename}</div>
                     <div className="text-[9px] text-slate-400">{(img.size / 1024).toFixed(1)} KB</div>
@@ -786,39 +816,75 @@ export const ShapePaletteSidebar: React.FC<ShapePaletteSidebarProps> = ({
       {/* Bottom Sticky Note & Add Image Quick Actions */}
       <div className={`p-2.5 border-t space-y-1.5 ${themeDef.borderClass} ${themeDef.isDark ? 'bg-slate-950/50' : 'bg-slate-50'}`}>
         <div className="grid grid-cols-2 gap-1.5">
-          {/* Add Sticky Note */}
-          <button
-            type="button"
-            disabled={isReadOnly}
-            onClick={() => onSelectTemplate('sticky-note')}
-            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors disabled:opacity-50 shadow-xs group ${
+          {/* Add Sticky Note (Click or Drag onto canvas) */}
+          <div
+            role="button"
+            tabIndex={isReadOnly ? -1 : 0}
+            aria-disabled={isReadOnly}
+            draggable={!isReadOnly}
+            onDragStart={e => {
+              if (isReadOnly) return;
+              e.dataTransfer.setData('application/x-shape-template', 'sticky-note');
+              e.dataTransfer.effectAllowed = 'copy';
+            }}
+            onClick={() => {
+              if (!isReadOnly) onSelectTemplate('sticky-note');
+            }}
+            onKeyDown={e => {
+              if (!isReadOnly && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                onSelectTemplate('sticky-note');
+              }
+            }}
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors shadow-xs group select-none ${
+              isReadOnly
+                ? 'opacity-50 pointer-events-none cursor-not-allowed'
+                : 'cursor-grab active:cursor-grabbing'
+            } ${
               themeDef.isDark
                 ? 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30'
                 : 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
             }`}
-            title="Add a new sticky note to canvas"
+            title="Drag onto canvas or click to add a new sticky note"
           >
-            <StickyNote className="w-3.5 h-3.5 shrink-0 text-amber-500 group-hover:scale-110 transition-transform" />
+            <StickyNote className="w-3.5 h-3.5 shrink-0 text-amber-500 group-hover:scale-110 transition-transform pointer-events-none" />
             <span className="truncate">+ Sticky Note</span>
-          </button>
+          </div>
 
-          {/* Add Image Button */}
-          <button
-            type="button"
-            disabled={isReadOnly}
-            onClick={() => imageFileInputRef.current?.click()}
-            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors shadow-xs group ${
+          {/* Add Image (Drag onto canvas to place image frame, or Click to upload) */}
+          <div
+            role="button"
+            tabIndex={isReadOnly ? -1 : 0}
+            aria-disabled={isReadOnly}
+            draggable={!isReadOnly}
+            onDragStart={e => {
+              if (isReadOnly) return;
+              e.dataTransfer.setData('application/x-shape-template', 'image-attachment');
+              e.dataTransfer.effectAllowed = 'copy';
+            }}
+            onClick={() => {
+              if (!isReadOnly) imageFileInputRef.current?.click();
+            }}
+            onKeyDown={e => {
+              if (!isReadOnly && (e.key === 'Enter' || e.key === ' ')) {
+                e.preventDefault();
+                imageFileInputRef.current?.click();
+              }
+            }}
+            className={`flex items-center justify-center gap-1.5 py-2 px-2 rounded-lg text-xs font-semibold transition-colors shadow-xs group select-none ${
+              isReadOnly
+                ? 'opacity-50 pointer-events-none cursor-not-allowed'
+                : 'cursor-grab active:cursor-grabbing'
+            } ${
               themeDef.isDark
                 ? 'bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border border-sky-500/30'
                 : 'bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-300'
-            } ${
-              isReadOnly ? 'opacity-50 pointer-events-none' : ''
             }`}
-            title="Import an image into workspace images/ folder and attach to selected node or add to canvas"
+            title="Drag onto canvas to place an image frame, or click to upload an image"
           >
-            <ImageIcon className="w-3.5 h-3.5 shrink-0 text-sky-500 group-hover:scale-110 transition-transform" />
+            <ImageIcon className="w-3.5 h-3.5 shrink-0 text-sky-500 group-hover:scale-110 transition-transform pointer-events-none" />
             <span className="truncate">+ Add Image</span>
-          </button>
+          </div>
           <input
             ref={imageFileInputRef}
             type="file"

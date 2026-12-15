@@ -93,7 +93,12 @@ interface DiagramCanvasProps {
       data?: Record<string, any>;
     }
   ) => void;
-  onAttachImageFile?: (file: File, targetNodeId?: string) => void;
+  onAttachImageFile?: (file: File, targetNodeId?: string, dropCoords?: { x: number; y: number }) => void;
+  onDropExistingImage?: (
+    img: { filename: string; url: string; size: number },
+    canvasX: number,
+    canvasY: number
+  ) => void;
   onOpenNewPageModal?: () => void;
   canDeleteCurrentPage?: boolean;
   currentPageTitle?: string;
@@ -103,6 +108,7 @@ interface DiagramCanvasProps {
   onOpenChildDiagramModal?: (node: DiagramNode) => void;
   onNavigateChildDiagram?: (filename: string) => void;
   onOpenImportSqlModal?: () => void;
+  onOpenGenerateDdlModal?: () => void;
   onOpenGenerateMindmapModal?: () => void;
   onOpenGenerateFlowchartModal?: () => void;
   onOpenGenerateC4Modal?: () => void;
@@ -137,6 +143,7 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
   onUpdateNodeDescription,
   onUpdateNodeContent,
   onAttachImageFile,
+  onDropExistingImage,
   onOpenNewPageModal,
   canDeleteCurrentPage,
   currentPageTitle,
@@ -146,6 +153,7 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
   onOpenChildDiagramModal,
   onNavigateChildDiagram,
   onOpenImportSqlModal,
+  onOpenGenerateDdlModal,
   onOpenGenerateMindmapModal,
   onOpenGenerateFlowchartModal,
   onOpenGenerateC4Modal,
@@ -622,12 +630,35 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     if (isReadOnly) return;
+
+    const coords = screenToCanvasCoords(e.clientX, e.clientY);
+    const snappedX = gridSnap ? Math.round(coords.x / 20) * 20 : coords.x;
+    const snappedY = gridSnap ? Math.round(coords.y / 20) * 20 : coords.y;
+    const dropX = Math.max(20, snappedX);
+    const dropY = Math.max(20, snappedY);
+
     const shapeId = e.dataTransfer.getData('application/x-shape-template');
     if (shapeId) {
-      const coords = screenToCanvasCoords(e.clientX, e.clientY);
-      const snappedX = gridSnap ? Math.round(coords.x / 20) * 20 : coords.x;
-      const snappedY = gridSnap ? Math.round(coords.y / 20) * 20 : coords.y;
-      onDropNewShape(shapeId, Math.max(20, snappedX), Math.max(20, snappedY));
+      onDropNewShape(shapeId, dropX, dropY);
+      return;
+    }
+
+    const existingImgRaw = e.dataTransfer.getData('application/x-existing-image');
+    if (existingImgRaw && onDropExistingImage) {
+      try {
+        const img = JSON.parse(existingImgRaw) as { filename: string; url: string; size: number };
+        if (img && img.filename && img.url) {
+          onDropExistingImage(img, dropX, dropY);
+          return;
+        }
+      } catch {
+        // Ignore malformed drag payload
+      }
+    }
+
+    const droppedFile = extractImageFileFromDataTransfer(e.dataTransfer);
+    if (droppedFile && onAttachImageFile) {
+      onAttachImageFile(droppedFile, undefined, { x: dropX, y: dropY });
     }
   };
 
@@ -2766,6 +2797,7 @@ export const DiagramCanvas: React.FC<DiagramCanvasProps> = ({
             onNavigateChildDiagram={onNavigateChildDiagram}
             onOpenChildDiagramModal={onOpenChildDiagramModal}
             onOpenImportSqlModal={onOpenImportSqlModal}
+            onOpenGenerateDdlModal={onOpenGenerateDdlModal}
             onOpenGenerateMindmapModal={onOpenGenerateMindmapModal}
             onOpenGenerateFlowchartModal={onOpenGenerateFlowchartModal}
             isReadOnly={isReadOnly}

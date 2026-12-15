@@ -41,6 +41,7 @@ import { SettingsModal } from './components/modals/SettingsModal';
 import { CreateChildDiagramModal } from './components/modals/CreateChildDiagramModal';
 import { SaveSuccessModal } from './components/modals/SaveSuccessModal';
 import { ImportErdMode, ImportSqlModal } from './components/modals/ImportSqlModal';
+import { GenerateDdlModal } from './components/modals/GenerateDdlModal';
 import { ImportLegacyJsonModal, LegacyImportPayload } from './components/modals/ImportLegacyJsonModal';
 import { GenerateMindmapModal } from './components/modals/GenerateMindmapModal';
 import { GenerateFlowchartModal } from './components/modals/GenerateFlowchartModal';
@@ -136,6 +137,7 @@ export default function App() {
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [isSaveSuccessModalOpen, setIsSaveSuccessModalOpen] = useState(false);
   const [isImportSqlModalOpen, setIsImportSqlModalOpen] = useState(false);
+  const [isGenerateDdlModalOpen, setIsGenerateDdlModalOpen] = useState(false);
   const [isImportLegacyJsonModalOpen, setIsImportLegacyJsonModalOpen] = useState(false);
   const [isGenerateMindmapModalOpen, setIsGenerateMindmapModalOpen] = useState(false);
   const [isGenerateFlowchartModalOpen, setIsGenerateFlowchartModalOpen] = useState(false);
@@ -839,7 +841,10 @@ export default function App() {
 
   // Add or paste an image file into a targeted Image node, selected node, or as a new Image node
   const handleAddImageFile = useCallback(
-    async (file: File, options?: { targetNodeId?: string; forceNewNode?: boolean }) => {
+    async (
+      file: File,
+      options?: { targetNodeId?: string; forceNewNode?: boolean; canvasX?: number; canvasY?: number }
+    ) => {
       const readAsDataUrl = (f: File): Promise<string> =>
         new Promise((resolve, reject) => {
           const reader = new FileReader();
@@ -889,12 +894,14 @@ export default function App() {
         setSelectedNodeIds([targetNode.id]);
         setIsInspectorOpen(true);
       } else {
+        const dropX = options?.canvasX ?? 240;
+        const dropY = options?.canvasY ?? 200;
         const newNode: DiagramNode = {
           id: resolvedNodeId,
           type: 'image',
           label: cleanName,
-          x: 240,
-          y: 200,
+          x: dropX,
+          y: dropY,
           width: 180,
           height: 135,
           style: {
@@ -969,7 +976,10 @@ export default function App() {
   );
 
   const handleAddExistingImage = useCallback(
-    (img: { filename: string; url: string; size: number }) => {
+    (
+      img: { filename: string; url: string; size: number },
+      options?: { canvasX?: number; canvasY?: number; forceNewNode?: boolean }
+    ) => {
       const newAttachment: NodeImageAttachment = {
         id: `img_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         filename: img.filename,
@@ -979,7 +989,7 @@ export default function App() {
         uploadedAt: new Date().toISOString(),
       };
 
-      if (selectedNode) {
+      if (selectedNode && !options?.forceNewNode) {
         const updatedImages = [...(selectedNode.images || []), newAttachment];
         handleUpdateSingleNode({
           ...selectedNode,
@@ -993,8 +1003,8 @@ export default function App() {
           id: newNodeId,
           type: 'image',
           label: cleanName,
-          x: 240,
-          y: 200,
+          x: options?.canvasX ?? 240,
+          y: options?.canvasY ?? 200,
           width: 160,
           height: 125,
           style: {
@@ -2214,6 +2224,7 @@ export default function App() {
         onOpenOfflineModal={() => setIsOfflineModalOpen(true)}
         onOpenPrintModal={() => setIsPrintModalOpen(true)}
         onOpenImportSqlModal={() => setIsImportSqlModalOpen(true)}
+        onOpenGenerateDdlModal={() => setIsGenerateDdlModalOpen(true)}
         onOpenImportLegacyJsonModal={() => setIsImportLegacyJsonModalOpen(true)}
         onOpenGenerateMindmapModal={() => setIsGenerateMindmapModalOpen(true)}
         onOpenGenerateFlowchartModal={() => setIsGenerateFlowchartModalOpen(true)}
@@ -2257,6 +2268,7 @@ export default function App() {
           }}
           onOpenGallery={() => setIsGalleryOpen(true)}
           onOpenImportSqlModal={() => setIsImportSqlModalOpen(true)}
+          onOpenGenerateDdlModal={() => setIsGenerateDdlModalOpen(true)}
           onLoadDiagram={handleLoadWorkspaceDiagram}
           onAddImageFile={file => handleAddImageFile(file)}
           onAddExistingImage={handleAddExistingImage}
@@ -2350,6 +2362,7 @@ export default function App() {
           onOpenChildDiagramModal={handleOpenChildDiagramModal}
           onNavigateChildDiagram={handleNavigateToChildDiagram}
           onOpenImportSqlModal={() => setIsImportSqlModalOpen(true)}
+          onOpenGenerateDdlModal={() => setIsGenerateDdlModalOpen(true)}
           onOpenGenerateMindmapModal={() => setIsGenerateMindmapModalOpen(true)}
           onOpenGenerateFlowchartModal={() => setIsGenerateFlowchartModalOpen(true)}
           onOpenGenerateC4Modal={() => setIsGenerateC4ModalOpen(true)}
@@ -2420,8 +2433,16 @@ export default function App() {
               persistDocument({ ...latestDoc, pages: nextPages });
             }
           }}
-          onAttachImageFile={(file, targetNodeId) =>
-            handleAddImageFile(file, { targetNodeId, forceNewNode: !targetNodeId })
+          onAttachImageFile={(file, targetNodeId, dropCoords) =>
+            handleAddImageFile(file, {
+              targetNodeId,
+              forceNewNode: !targetNodeId,
+              canvasX: dropCoords?.x,
+              canvasY: dropCoords?.y,
+            })
+          }
+          onDropExistingImage={(img, canvasX, canvasY) =>
+            handleAddExistingImage(img, { canvasX, canvasY, forceNewNode: true })
           }
         />
         )}
@@ -2701,6 +2722,14 @@ export default function App() {
         existingEdges={currentPage.edges}
         theme={settings.theme}
         onImportErd={handleImportErd}
+      />
+
+      <GenerateDdlModal
+        isOpen={isGenerateDdlModalOpen}
+        onClose={() => setIsGenerateDdlModalOpen(false)}
+        currentPage={currentPage}
+        allPages={document.pages}
+        theme={settings.theme}
       />
 
       <ImportLegacyJsonModal

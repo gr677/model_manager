@@ -35,6 +35,7 @@ import {
   Sparkles,
   Workflow,
   ArrowLeftRight,
+  Code2,
 } from 'lucide-react';
 import { THEMES } from '../../utils/themeConfig';
 import { getDefaultConnectorStyleForDiagram } from '../../utils/diagramConnectorConfig';
@@ -85,6 +86,7 @@ interface ContextMenuProps {
   onNavigateChildDiagram?: (filename: string) => void;
   onOpenChildDiagramModal?: (node: DiagramNode) => void;
   onOpenImportSqlModal?: () => void;
+  onOpenGenerateDdlModal?: () => void;
   onOpenGenerateMindmapModal?: () => void;
   onOpenGenerateFlowchartModal?: () => void;
   isReadOnly?: boolean;
@@ -129,6 +131,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
   onNavigateChildDiagram,
   onOpenChildDiagramModal,
   onOpenImportSqlModal,
+  onOpenGenerateDdlModal,
   onOpenGenerateMindmapModal,
   onOpenGenerateFlowchartModal,
   isReadOnly,
@@ -1238,6 +1241,23 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             >
               <Database className="w-3.5 h-3.5" />
               <span>Import SQL (ERwin/Postgres)...</span>
+            </button>
+          )}
+
+          {onOpenGenerateDdlModal && (diagramType === 'erd' || diagramType === 'generic') && (
+            <button
+              onClick={() => {
+                onOpenGenerateDdlModal();
+                onClose();
+              }}
+              className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-2 transition-colors cursor-pointer font-semibold ${
+                isDark
+                  ? 'hover:bg-slate-800 hover:text-white text-emerald-400'
+                  : 'hover:bg-emerald-50 text-emerald-600'
+              }`}
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span>Generate SQL DDL...</span>
             </button>
           )}
 
