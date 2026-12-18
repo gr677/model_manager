@@ -2246,6 +2246,8 @@ export default function App() {
         onRecalculateAggregations={handleRecalculateAggregations}
         isRecalculatingAggregations={isRecalculatingAggregations}
         hasEvaluatedAggregations={hasEvaluatedAggregations}
+        onLoadDiagram={handleLoadWorkspaceDiagram}
+        onShowNotice={setImageNotice}
       />
 
       {/* Main Studio Body: Sidebar + Canvas + Inspector */}
@@ -2701,6 +2703,7 @@ export default function App() {
         onClose={() => setIsWorkspaceModalOpen(false)}
         onLoadDiagram={handleLoadWorkspaceDiagram}
         theme={settings.theme}
+        onShowNotice={setImageNotice}
       />
 
       <SettingsModal

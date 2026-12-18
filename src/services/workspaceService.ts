@@ -1181,9 +1181,9 @@ class WorkspaceService {
     return { filename: uniqueFilename, document: created };
   }
 
-  public importWorkspaceBundle(jsonContent: string, options?: { customName?: string }): Workspace {
-    const parsed = JSON.parse(jsonContent);
-    const wsData: Workspace =
+  public importWorkspaceBundle(jsonContent: string | Record<string, any>, options?: { customName?: string }): Workspace {
+    const parsed = typeof jsonContent === 'string' ? JSON.parse(jsonContent) : jsonContent;
+    const wsData: any =
       parsed.workspace ||
       (parsed.bundleType === 'omnimind_workspace_bundle' ? parsed.workspace : null) ||
       parsed;
@@ -1192,9 +1192,35 @@ class WorkspaceService {
       throw new Error('Invalid workspace bundle format. Expected a workspace JSON file containing diagrams.');
     }
 
-    const diagramKeys = Object.keys(wsData.diagrams);
+    const rawDiagrams = wsData.diagrams as Record<string, any>;
+    const diagramKeys = Object.keys(rawDiagrams);
     if (diagramKeys.length === 0) {
       throw new Error('Workspace bundle contains no diagram files.');
+    }
+
+    // Normalize all diagram entries so both { filename, document: {...} } and direct DiagramDocuments work
+    const normalizedDiagrams: Record<string, WorkspaceDiagram> = {};
+    for (const [key, val] of Object.entries(rawDiagrams)) {
+      const entry = val as any;
+      if (!entry) continue;
+      const fn = entry.filename || key;
+      if (entry.document && Array.isArray(entry.document.pages)) {
+        normalizedDiagrams[fn] = {
+          filename: fn,
+          name: entry.name || fn.replace('.json', ''),
+          lastModified: entry.lastModified || new Date().toISOString(),
+          document: entry.document,
+        };
+      } else if (Array.isArray(entry.pages)) {
+        normalizedDiagrams[fn] = {
+          filename: fn,
+          name: entry.name || fn.replace('.json', ''),
+          lastModified: entry.updatedAt || new Date().toISOString(),
+          document: entry as DiagramDocument,
+        };
+      } else {
+        normalizedDiagrams[fn] = entry;
+      }
     }
 
     // Determine unique name to avoid colliding with existing workspaces
@@ -1204,28 +1230,33 @@ class WorkspaceService {
 
     let candidateName = options?.customName || wsData.name;
     if (existingNames.has(candidateName.toLowerCase())) {
-      candidateName = `${candidateName} (Shared)`;
+      candidateName = `${candidateName} (Imported)`;
       let counter = 2;
       while (existingNames.has(candidateName.toLowerCase())) {
-        candidateName = `${wsData.name} (Shared ${counter})`;
+        candidateName = `${wsData.name} (Imported ${counter})`;
         counter++;
       }
     }
 
-    const newId = `ws_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+    const safeBaseId = candidateName.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_') || `workspace_${Date.now()}`;
+    const newId = this.store.workspaces[safeBaseId]
+      ? `${safeBaseId}_${Date.now().toString().slice(-4)}`
+      : safeBaseId;
+
+    const normalizedKeys = Object.keys(normalizedDiagrams);
     const targetFilename =
-      wsData.activeDiagramFilename && wsData.diagrams[wsData.activeDiagramFilename]
+      wsData.activeDiagramFilename && normalizedDiagrams[wsData.activeDiagramFilename]
         ? wsData.activeDiagramFilename
-        : wsData.diagrams['root.json']
+        : normalizedDiagrams['root.json']
         ? 'root.json'
-        : diagramKeys[0];
+        : normalizedKeys[0];
 
     const importedWs: Workspace = {
       ...wsData,
       id: newId,
       name: candidateName,
       activeDiagramFilename: targetFilename,
-      diagrams: { ...wsData.diagrams },
+      diagrams: normalizedDiagrams,
       snapshots: Array.isArray(wsData.snapshots) ? wsData.snapshots : [],
       images: Array.isArray(wsData.images) ? wsData.images : [],
     };
@@ -1234,12 +1265,26 @@ class WorkspaceService {
     this.store.activeWorkspaceId = newId;
     this.saveStore();
 
-    // Persist all diagram files to server in the background
-    for (const [filename, fileEntry] of Object.entries(importedWs.diagrams)) {
-      if (fileEntry?.document) {
-        this.saveCurrentDiagramToServer(fileEntry.document, filename, newId).catch(() => {});
-      }
-    }
+    // Register workspace directory on server disk
+    fetch('/api/workspaces', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: candidateName,
+        id: newId,
+        diagramType: normalizedDiagrams[targetFilename]?.document?.pages?.[0]?.diagramType || 'generic',
+        templateDoc: normalizedDiagrams[targetFilename]?.document,
+      }),
+    })
+      .then(() => {
+        // Persist all diagram files to server disk
+        for (const [filename, fileEntry] of Object.entries(importedWs.diagrams)) {
+          if (fileEntry?.document) {
+            this.saveCurrentDiagramToServer(fileEntry.document, filename, newId).catch(() => {});
+          }
+        }
+      })
+      .catch(() => {});
 
     if (importedWs.snapshots && importedWs.snapshots.length > 0) {
       try {

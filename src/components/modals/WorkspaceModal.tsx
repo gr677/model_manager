@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Folder,
   FileCode,
@@ -18,6 +18,8 @@ import {
   Edit2,
   FolderPlus,
   Clock,
+  CheckCircle,
+  AlertTriangle,
 } from 'lucide-react';
 import { workspaceService, Workspace } from '../../services/workspaceService';
 import { DiagramDocument, AppTheme, DiagramType } from '../../types/diagram';
@@ -28,6 +30,7 @@ interface WorkspaceModalProps {
   onClose: () => void;
   onLoadDiagram: (doc: DiagramDocument, filename?: string, workspaceId?: string) => void;
   theme?: AppTheme;
+  onShowNotice?: (notice: { type: 'success' | 'error' | 'info'; message: string }) => void;
 }
 
 export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
@@ -35,6 +38,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   onClose,
   onLoadDiagram,
   theme = 'dark',
+  onShowNotice,
 }) => {
   const [store, setStore] = useState(() => workspaceService.getStore());
   const [activeWs, setActiveWs] = useState<Workspace>(() => workspaceService.getActiveWorkspace());
@@ -49,10 +53,22 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   const [editingBasePath, setEditingBasePath] = useState(false);
   const [customBasePath, setCustomBasePath] = useState(activeWs.basePath);
   const [importError, setImportError] = useState<string | null>(null);
+  const [importSuccess, setImportSuccess] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [createDiagramError, setCreateDiagramError] = useState<string | null>(null);
+
+  const workspaceFileInputRef = useRef<HTMLInputElement>(null);
+  const diagramFileInputRef = useRef<HTMLInputElement>(null);
 
   const themeDef = THEMES[theme] || THEMES.dark;
   const isDark = themeDef.isDark;
+
+  useEffect(() => {
+    if (importSuccess) {
+      const timer = setTimeout(() => setImportSuccess(null), 5000);
+      return () => clearTimeout(timer);
+    }
+  }, [importSuccess]);
 
   useEffect(() => {
     const unsub = workspaceService.subscribe(() => {
@@ -143,36 +159,101 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     setIsCreatingDiagram(false);
   };
 
-  const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const processWorkspaceFile = (file: File) => {
     setImportError(null);
-
+    setImportSuccess(null);
     const reader = new FileReader();
     reader.onload = async event => {
       try {
         const content = event.target?.result as string;
-        if (workspaceService.isWorkspaceBundle(content) || file.name.includes('workspace')) {
-          const imported = workspaceService.importWorkspaceBundle(content);
-          setActiveWs(imported);
-          const targetFilename = imported.activeDiagramFilename || 'root.json';
-          const diag = imported.diagrams[targetFilename] || workspaceService.getActiveDiagram();
-          onLoadDiagram(diag.document, diag.filename, imported.id);
-        } else {
-          const { filename: importedFilename, document: importedDoc } = workspaceService.importDiagramJson(
-            file.name,
-            content
-          );
-          await workspaceService.saveCurrentDiagramToServer(importedDoc, importedFilename, activeWs.id);
-          workspaceService.setActiveDiagram(importedFilename);
-          onLoadDiagram(importedDoc, importedFilename, activeWs.id);
+        const imported = workspaceService.importWorkspaceBundle(content);
+        setStore({ ...workspaceService.getStore() });
+        setActiveWs({ ...imported });
+        const targetFilename = imported.activeDiagramFilename || 'root.json';
+        try {
+          const doc = await workspaceService.loadAndSetActiveDiagram(targetFilename, imported.id);
+          onLoadDiagram(doc, targetFilename, imported.id);
+        } catch {
+          const rootDoc = imported.diagrams[targetFilename]?.document || workspaceService.getActiveDiagram().document;
+          onLoadDiagram(rootDoc, targetFilename, imported.id);
         }
+        const diagCount = Object.keys(imported.diagrams).length;
+        const msg = `Successfully imported workspace "${imported.name}" with ${diagCount} diagram file${diagCount === 1 ? '' : 's'}!`;
+        setImportSuccess(msg);
+        onShowNotice?.({ type: 'success', message: msg });
       } catch (err: any) {
-        setImportError(err.message || 'Failed to parse JSON file');
+        const errMsg = err?.message || 'Failed to parse workspace bundle JSON file.';
+        setImportError(errMsg);
+        onShowNotice?.({ type: 'error', message: errMsg });
       }
     };
     reader.readAsText(file);
-    e.target.value = '';
+  };
+
+  const processDiagramFile = (file: File) => {
+    setImportError(null);
+    setImportSuccess(null);
+    const reader = new FileReader();
+    reader.onload = async event => {
+      try {
+        const content = event.target?.result as string;
+        if (workspaceService.isWorkspaceBundle(content) || file.name.toLowerCase().includes('workspace')) {
+          processWorkspaceFile(file);
+          return;
+        }
+        const { filename: importedFilename, document: importedDoc } = workspaceService.importDiagramJson(
+          file.name,
+          content
+        );
+        await workspaceService.saveCurrentDiagramToServer(importedDoc, importedFilename, activeWs.id);
+        workspaceService.setActiveDiagram(importedFilename);
+        setStore({ ...workspaceService.getStore() });
+        setActiveWs({ ...workspaceService.getActiveWorkspace() });
+        onLoadDiagram(importedDoc, importedFilename, activeWs.id);
+        const msg = `Successfully imported diagram "${importedFilename}" into workspace "${activeWs.name}"!`;
+        setImportSuccess(msg);
+        onShowNotice?.({ type: 'success', message: msg });
+      } catch (err: any) {
+        const errMsg = err?.message || 'Failed to parse diagram JSON file.';
+        setImportError(errMsg);
+        onShowNotice?.({ type: 'error', message: errMsg });
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith('.json')) {
+      const reader = new FileReader();
+      reader.onload = ev => {
+        const content = ev.target?.result as string;
+        if (workspaceService.isWorkspaceBundle(content) || file.name.toLowerCase().includes('workspace')) {
+          processWorkspaceFile(file);
+        } else {
+          processDiagramFile(file);
+        }
+      };
+      reader.readAsText(file);
+    } else {
+      setImportError('Please drop a valid .json workspace bundle or diagram file.');
+    }
   };
 
   const handleSaveBasePath = () => {
@@ -181,14 +262,30 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in duration-150">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 animate-in fade-in duration-150"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <div
-        className={`w-full max-w-4xl rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] border transition-colors duration-200 ${
+        className={`relative w-full max-w-4xl rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] border transition-colors duration-200 ${
           isDark
             ? 'bg-slate-900 border-slate-700 text-slate-100'
             : 'bg-white border-slate-300 text-slate-800'
         }`}
       >
+        {/* Drag & Drop Overlay */}
+        {isDraggingFile && (
+          <div className="absolute inset-0 z-50 bg-sky-950/90 border-2 border-dashed border-sky-400 rounded-2xl flex flex-col items-center justify-center p-6 backdrop-blur-xs pointer-events-none">
+            <Upload className="w-12 h-12 text-sky-400 animate-bounce mb-3" />
+            <h3 className="text-lg font-bold text-white">Drop Workspace or Diagram File Here</h3>
+            <p className="text-xs text-sky-200 font-mono mt-1">
+              Supports single-file workspace bundles (*_workspace.json) and diagram files (.json)
+            </p>
+          </div>
+        )}
+
         {/* Modal Header */}
         <div
           className={`p-4 border-b flex items-center justify-between ${
@@ -211,7 +308,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 </span>
               </h2>
               <p className={`text-xs ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>
-                Organize diagrams across file hierarchies on disk
+                Organize, import, export, and manage diagrams across file hierarchies on disk
               </p>
             </div>
           </div>
@@ -283,6 +380,36 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           </div>
         </div>
 
+        {/* Notice Banners */}
+        {importSuccess && (
+          <div className="px-5 py-2.5 bg-emerald-500/15 border-b border-emerald-500/30 text-emerald-300 text-xs flex items-center justify-between animate-in fade-in">
+            <div className="flex items-center gap-2">
+              <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="font-medium">{importSuccess}</span>
+            </div>
+            <button
+              onClick={() => setImportSuccess(null)}
+              className="text-emerald-400 hover:text-white p-1 rounded cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+        {importError && (
+          <div className="px-5 py-2.5 bg-rose-500/15 border-b border-rose-500/30 text-rose-300 text-xs flex items-center justify-between animate-in fade-in">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span className="font-medium">{importError}</span>
+            </div>
+            <button
+              onClick={() => setImportError(null)}
+              className="text-rose-400 hover:text-white p-1 rounded cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* Main Content Area (Workspaces list on left, Diagrams in workspace on right) */}
         <div className="flex-1 flex overflow-hidden min-h-[380px]">
           {/* Workspaces Sidebar */}
@@ -299,13 +426,25 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               >
                 Workspaces ({Object.keys(store.workspaces).length})
               </span>
-              <button
-                onClick={() => setIsCreatingWs(c => !c)}
-                className="flex items-center gap-1 text-[11px] text-amber-500 hover:text-amber-600 font-medium cursor-pointer"
-              >
-                <FolderPlus className="w-3.5 h-3.5" />
-                <span>+ New</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => workspaceFileInputRef.current?.click()}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:bg-sky-500/10 cursor-pointer transition-colors"
+                  title="Import an entire workspace from a single .json bundle file"
+                >
+                  <Upload className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Import</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCreatingWs(c => !c)}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold text-amber-500 hover:text-amber-400 hover:bg-amber-500/10 cursor-pointer transition-colors"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  <span>+ New</span>
+                </button>
+              </div>
             </div>
 
             {/* Create Workspace Inline Form */}
@@ -463,6 +602,23 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               })}
             </div>
 
+            {/* Quick Import Workspace button in sidebar */}
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => workspaceFileInputRef.current?.click()}
+                className={`w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-lg border text-xs font-semibold cursor-pointer transition-all shadow-xs ${
+                  isDark
+                    ? 'bg-sky-950/40 hover:bg-sky-900/60 text-sky-300 border-sky-800/60 hover:border-sky-600'
+                    : 'bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200 hover:border-sky-300'
+                }`}
+                title="Import an entire workspace with all diagrams from a .json file"
+              >
+                <Upload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>Import Workspace (.json)</span>
+              </button>
+            </div>
+
             {/* Base Path Editor */}
             <div
               className={`pt-3 border-t mt-2 ${
@@ -557,6 +713,18 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>New Diagram</span>
+                </button>
+                <button
+                  onClick={() => workspaceFileInputRef.current?.click()}
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer border ${
+                    isDark
+                      ? 'bg-sky-950/60 hover:bg-sky-900/60 text-sky-300 border-sky-800/70 hover:border-sky-600'
+                      : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300'
+                  }`}
+                  title="Import an entire workspace bundle (.json) with all diagrams"
+                >
+                  <Upload className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Import Workspace File</span>
                 </button>
                 <button
                   onClick={() => workspaceService.exportWorkspaceBundle(activeWs.id)}
@@ -814,39 +982,72 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
               })}
             </div>
 
-            {/* Bottom: Import JSON File */}
+            {/* Bottom: Dedicated Import Action Buttons */}
             <div
-              className={`pt-3 border-t flex items-center justify-between text-xs ${
+              className={`pt-3 border-t flex flex-wrap items-center justify-between gap-3 text-xs ${
                 isDark ? 'border-slate-800 text-slate-400' : 'border-slate-200 text-slate-500'
               }`}
             >
-              <label
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors border ${
-                  isDark
-                    ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
-                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-                }`}
-              >
-                <Upload className="w-3.5 h-3.5 text-blue-500" />
-                <span>Import Workspace / Diagram File</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => workspaceFileInputRef.current?.click()}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all border ${
+                    isDark
+                      ? 'bg-sky-950/60 hover:bg-sky-900/60 text-sky-300 border-sky-700/60 hover:border-sky-500'
+                      : 'bg-sky-50 hover:bg-sky-100 text-sky-700 border-sky-300'
+                  }`}
+                  title="Import an entire workspace bundle (.json) with all diagrams and snapshots"
+                >
+                  <Upload className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Import Workspace (.json)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => diagramFileInputRef.current?.click()}
+                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-all border ${
+                    isDark
+                      ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                  }`}
+                  title="Import a single diagram (.json) into the active workspace"
+                >
+                  <FileCode className="w-3.5 h-3.5 text-blue-400" />
+                  <span>Import Diagram File (.json)</span>
+                </button>
+
                 <input
+                  ref={workspaceFileInputRef}
                   type="file"
                   accept=".json"
-                  onChange={handleImportFile}
+                  onChange={e => {
+                    const f = e.target.files?.[0];
+                    if (f) processWorkspaceFile(f);
+                    e.target.value = '';
+                  }}
                   className="hidden"
                 />
-              </label>
 
-              {importError && (
-                <span className="text-rose-500 text-xs font-mono">{importError}</span>
-              )}
+                <input
+                  ref={diagramFileInputRef}
+                  type="file"
+                  accept=".json"
+                  onChange={e => {
+                    const f = e.target.files?.[0];
+                    if (f) processDiagramFile(f);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </div>
 
               <span
                 className={`text-[11px] font-mono ${
                   isDark ? 'text-slate-500' : 'text-slate-400'
                 }`}
               >
-                Single-file workspace bundles (.json) or diagram files supported
+                Drag &amp; drop any .json workspace bundle or diagram file directly here
               </span>
             </div>
           </div>

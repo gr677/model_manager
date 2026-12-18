@@ -105,6 +105,8 @@ interface AppHeaderProps {
   onRecalculateAggregations?: () => Promise<void> | void;
   isRecalculatingAggregations?: boolean;
   hasEvaluatedAggregations?: boolean;
+  onLoadDiagram?: (doc: DiagramDocument, filename?: string, workspaceId?: string) => void;
+  onShowNotice?: (notice: { type: 'success' | 'error' | 'info'; message: string }) => void;
 }
 
 export const AppHeader: React.FC<AppHeaderProps> = ({
@@ -157,6 +159,8 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   onRecalculateAggregations,
   isRecalculatingAggregations = false,
   hasEvaluatedAggregations = true,
+  onLoadDiagram,
+  onShowNotice,
 }) => {
   const [isToolsDropdownOpen, setIsToolsDropdownOpen] = useState(false);
   const [isRoleSubmenuOpen, setIsRoleSubmenuOpen] = useState(false);
@@ -168,6 +172,41 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
   const diagramDropdownRef = useRef<HTMLDivElement>(null);
   const pagesDropdownRef = useRef<HTMLDivElement>(null);
   const aggregationsDropdownRef = useRef<HTMLDivElement>(null);
+  const workspaceFileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleImportWorkspaceFromHeader = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async ev => {
+      try {
+        const content = ev.target?.result as string;
+        const imported = workspaceService.importWorkspaceBundle(content);
+        const targetFilename = imported.activeDiagramFilename || 'root.json';
+        try {
+          const doc = await workspaceService.loadAndSetActiveDiagram(targetFilename, imported.id);
+          onLoadDiagram?.(doc, targetFilename, imported.id);
+        } catch {
+          const rootDoc =
+            imported.diagrams[targetFilename]?.document ||
+            workspaceService.getActiveDiagram().document;
+          onLoadDiagram?.(rootDoc, targetFilename, imported.id);
+        }
+        const diagCount = Object.keys(imported.diagrams).length;
+        onShowNotice?.({
+          type: 'success',
+          message: `Successfully imported workspace "${imported.name}" with ${diagCount} diagram file${diagCount === 1 ? '' : 's'}!`,
+        });
+      } catch (err: any) {
+        onShowNotice?.({
+          type: 'error',
+          message: `Failed to import workspace: ${err?.message || 'Invalid workspace bundle file.'}`,
+        });
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   useEffect(() => {
     if (!isDiagramDropdownOpen) {
@@ -1054,6 +1093,33 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 </div>
                 <span className="text-[10px] font-mono text-slate-400">Shareable</span>
               </button>
+
+              {/* Import Workspace File */}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsToolsDropdownOpen(false);
+                  workspaceFileInputRef.current?.click();
+                }}
+                className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
+                  isDark ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
+                }`}
+                title="Import an entire workspace with all diagrams from a single .json bundle file"
+              >
+                <div className="flex items-center gap-2">
+                  <Upload className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Import Workspace File...</span>
+                </div>
+                <span className="text-[10px] font-mono text-slate-400">Bundle</span>
+              </button>
+
+              <input
+                ref={workspaceFileInputRef}
+                type="file"
+                accept=".json"
+                onChange={handleImportWorkspaceFromHeader}
+                className="hidden"
+              />
 
               {/* Workspace Snapshots */}
               <button
