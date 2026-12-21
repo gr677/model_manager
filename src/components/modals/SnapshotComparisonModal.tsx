@@ -12,7 +12,12 @@ import {
   WorkspaceSnapshotDiagramFile,
 } from '../../types/diagram';
 import { THEMES } from '../../utils/themeConfig';
-import { collectAllWorkspaceAggregationItems } from '../../utils/descriptionAggregation';
+import {
+  collectAllWorkspaceAggregationItems,
+  collectHierarchyScopeFromRoot,
+  isEntryInHierarchyScope,
+  HierarchyScopeResult,
+} from '../../utils/descriptionAggregation';
 import { scriptEvaluationService } from '../../services/scriptEvaluationService';
 import { workspaceService } from '../../services/workspaceService';
 import {
@@ -43,6 +48,8 @@ interface SnapshotComparisonModalProps {
   workspaceName: string;
   activeDocument: any;
   activeDiagramFilename: string;
+  activePageId?: string;
+  activePageTitle?: string;
   theme?: AppTheme;
   onOpenSnapshotsModal?: () => void;
   onCreateSnapshot?: (params: {
@@ -131,6 +138,8 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
   workspaceName,
   activeDocument,
   activeDiagramFilename,
+  activePageId,
+  activePageTitle,
   theme = 'dark',
   onOpenSnapshotsModal,
   onCreateSnapshot,
@@ -140,6 +149,16 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
   const themeDef = THEMES[theme] || THEMES.dark;
   const isDark = themeDef.isDark;
 
+  const currentDiagramFn = activeDiagramFilename || 'root.json';
+  const resolvedPageId =
+    activePageId || activeDocument?.activePageId || activeDocument?.pages?.[0]?.id;
+  const resolvedPageTitle =
+    activePageTitle ||
+    activeDocument?.pages?.find((p: any) => p.id === resolvedPageId)?.title ||
+    'Main Page';
+  const currentDiagramTitle =
+    activeDocument?.name || currentDiagramFn.replace(/\.json$/i, '');
+
   const materializedSnapshots = useMemo(() => {
     return snapshots
       .filter(s => s.kind === 'materialized' && s.materializedAggregations)
@@ -147,8 +166,11 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
   }, [snapshots]);
 
   const [selectedSnapshotIds, setSelectedSnapshotIds] = useState<string[]>([]);
+  const [compareScope, setCompareScope] = useState<'current_level' | 'workspace'>('current_level');
   const [includeLive, setIncludeLive] = useState(false);
   const [liveEntries, setLiveEntries] = useState<MaterializedAggregationEntry[] | null>(null);
+  const [liveDiagramsMap, setLiveDiagramsMap] = useState<Record<string, WorkspaceSnapshotDiagramFile> | null>(null);
+  const [snapshotDiagramsByKey, setSnapshotDiagramsByKey] = useState<Record<string, Record<string, WorkspaceSnapshotDiagramFile>>>({});
   const [isEvaluatingLive, setIsEvaluatingLive] = useState(false);
 
   // Snapshot creation state inside compare modal
@@ -169,6 +191,91 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [chartMode, setChartMode] = useState<'portfolio' | 'holdings'>('portfolio');
   const [hoveredChartIdx, setHoveredChartIdx] = useState<number | null>(null);
+
+  // Reset scope and filters when reopening modal or changing workspace/diagram/page
+  useEffect(() => {
+    if (!isOpen) return;
+    setCompareScope('current_level');
+    setSelectedDiagram('all');
+  }, [isOpen, workspaceId, currentDiagramFn, resolvedPageId]);
+
+  useEffect(() => {
+    setLiveEntries(null);
+    setLiveDiagramsMap(null);
+  }, [workspaceId]);
+
+  // Preload live workspace diagram graph for accurate hierarchy traversal even when Live evaluation is off
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    const loadGraph = async () => {
+      try {
+        const ws = workspaceService.getActiveWorkspace();
+        const wsId = workspaceId || ws.id || 'workspace1';
+        workspaceService.updateLocalDiagramCache(currentDiagramFn, activeDocument, wsId);
+        await workspaceService.preloadAllDiagramsInWorkspace(wsId, {
+          skipFilename: currentDiagramFn,
+        });
+        if (cancelled) return;
+        const refreshedWs = workspaceService.getStore().workspaces[wsId] || ws;
+        const map: Record<string, WorkspaceSnapshotDiagramFile> = {};
+        for (const [key, entry] of Object.entries(refreshedWs.diagrams || {})) {
+          if (!entry?.document?.pages) continue;
+          map[entry.filename || key] = {
+            filename: entry.filename || key,
+            name: entry.name || entry.document.name || key,
+            lastModified: entry.lastModified || new Date().toISOString(),
+            document: entry.document,
+          };
+        }
+        setLiveDiagramsMap(map);
+      } catch (err) {
+        console.warn('[SnapshotComparisonModal] Failed to preload hierarchy graph:', err);
+      }
+    };
+    void loadGraph();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, workspaceId, currentDiagramFn, resolvedPageId, activeDocument]);
+
+  // Lazily fetch diagram graphs for selected snapshots so added/removed descendants at the current level are included
+  useEffect(() => {
+    if (!isOpen || compareScope !== 'current_level' || selectedSnapshotIds.length === 0) return;
+    const wsId = workspaceId || 'workspace1';
+    const missingIds = selectedSnapshotIds.filter(id => {
+      const cacheKey = `${wsId}::${id}`;
+      if (snapshotDiagramsByKey[cacheKey]) return false;
+      const snap = materializedSnapshots.find(s => s.id === id);
+      if (snap?.diagrams && Object.keys(snap.diagrams).length > 0) return false;
+      return true;
+    });
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    const fetchMissing = async () => {
+      const loaded: Record<string, Record<string, WorkspaceSnapshotDiagramFile>> = {};
+      await Promise.all(
+        missingIds.map(async id => {
+          try {
+            const full = await workspaceService.getWorkspaceSnapshot(id, wsId);
+            if (full?.diagrams && Object.keys(full.diagrams).length > 0) {
+              loaded[`${wsId}::${id}`] = full.diagrams;
+            }
+          } catch {
+            // Fall back to live graph if snapshot detail cannot be fetched
+          }
+        })
+      );
+      if (!cancelled && Object.keys(loaded).length > 0) {
+        setSnapshotDiagramsByKey(prev => ({ ...prev, ...loaded }));
+      }
+    };
+    void fetchMissing();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, compareScope, selectedSnapshotIds, workspaceId, materializedSnapshots, snapshotDiagramsByKey]);
 
   const openCreateSnapshotForm = () => {
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
@@ -283,6 +390,7 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
           document: entry.document,
         };
       }
+      setLiveDiagramsMap(diagramsMap);
       const items = collectAllWorkspaceAggregationItems(diagramsMap, wsId).filter(
         it => it.type === 'number'
       );
@@ -363,13 +471,81 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
     });
   };
 
-  // Ordered comparison columns (chronological snapshots + optional Live Now)
+  // Compute union hierarchy scope starting at the current diagram & page across live + selected snapshots
+  const hierarchyScope: HierarchyScopeResult = useMemo(() => {
+    const pageKeys = new Set<string>();
+    const diagramKeys = new Set<string>();
+    const merge = (s: HierarchyScopeResult) => {
+      s.pageKeys.forEach(k => pageKeys.add(k));
+      s.diagramKeys.forEach(k => diagramKeys.add(k));
+    };
+
+    merge(
+      collectHierarchyScopeFromRoot(
+        currentDiagramFn,
+        resolvedPageId,
+        liveDiagramsMap || {},
+        activeDocument
+      )
+    );
+
+    const wsId = workspaceId || 'workspace1';
+    for (const snapId of selectedSnapshotIds) {
+      const snap = materializedSnapshots.find(s => s.id === snapId);
+      const snapDiagrams =
+        (snap?.diagrams && Object.keys(snap.diagrams).length > 0 ? snap.diagrams : null) ||
+        snapshotDiagramsByKey[`${wsId}::${snapId}`];
+      if (snapDiagrams) {
+        merge(collectHierarchyScopeFromRoot(currentDiagramFn, resolvedPageId, snapDiagrams));
+      }
+    }
+
+    return { pageKeys, diagramKeys };
+  }, [
+    currentDiagramFn,
+    resolvedPageId,
+    liveDiagramsMap,
+    activeDocument,
+    workspaceId,
+    selectedSnapshotIds,
+    materializedSnapshots,
+    snapshotDiagramsByKey,
+  ]);
+
+  // Helper for computing snapshot total in the active scope (current level vs entire workspace)
+  const getSnapshotDisplayTotal = React.useCallback(
+    (s: WorkspaceSnapshot): number | undefined => {
+      if (compareScope === 'workspace') {
+        return s.stats?.numericTotalGbp;
+      }
+      const entries = s.materializedAggregations?.entries;
+      if (!entries) return 0;
+      let sum = 0;
+      for (const e of entries) {
+        if (
+          e.type === 'number' &&
+          e.evaluationStatus !== 'error' &&
+          typeof e.numericValue === 'number' &&
+          isEntryInHierarchyScope(e, hierarchyScope)
+        ) {
+          sum += e.numericValue;
+        }
+      }
+      return Math.round(sum * 100) / 100;
+    },
+    [compareScope, hierarchyScope]
+  );
+
+  // Ordered comparison columns (chronological snapshots + optional Live Now) filtered by active scope
   const columns: ComparisonColumn[] = useMemo(() => {
     const selectedSnaps = materializedSnapshots.filter(s => selectedSnapshotIds.includes(s.id));
+    const inScope = (e: MaterializedAggregationEntry) =>
+      compareScope === 'workspace' || isEntryInHierarchyScope(e, hierarchyScope);
+
     const cols: ComparisonColumn[] = selectedSnaps.map(s => {
       const map = new Map<string, MaterializedAggregationEntry>();
       for (const e of s.materializedAggregations?.entries || []) {
-        if (e.type === 'number') {
+        if (e.type === 'number' && inScope(e)) {
           map.set(e.itemKey, e);
         }
       }
@@ -384,7 +560,7 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
     if (includeLive && liveEntries) {
       const map = new Map<string, MaterializedAggregationEntry>();
       for (const e of liveEntries) {
-        if (e.type === 'number') map.set(e.itemKey, e);
+        if (e.type === 'number' && inScope(e)) map.set(e.itemKey, e);
       }
       cols.push({
         id: '__live__',
@@ -396,7 +572,14 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
     }
 
     return cols;
-  }, [materializedSnapshots, selectedSnapshotIds, includeLive, liveEntries]);
+  }, [
+    materializedSnapshots,
+    selectedSnapshotIds,
+    includeLive,
+    liveEntries,
+    compareScope,
+    hierarchyScope,
+  ]);
 
   // All distinct numeric field names & diagrams across selected columns
   const { availableFields, availableDiagrams } = useMemo(() => {
@@ -627,7 +810,11 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${workspaceName}_snapshot_comparison_${new Date().toISOString().slice(0, 10)}.csv`;
+    const safeScopeSuffix =
+      compareScope === 'current_level'
+        ? `_${currentDiagramFn.replace(/\.json$/i, '').replace(/[^a-z0-9_-]/gi, '_')}_${resolvedPageTitle.replace(/[^a-z0-9_-]/gi, '_')}`
+        : '_full_workspace';
+    a.download = `${workspaceName}${safeScopeSuffix}_snapshot_comparison_${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -663,8 +850,23 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
                 Compare Snapshot Values
               </h2>
               <p className={`text-xs ${textMuted}`}>
-                Track asset &amp; portfolio gains or losses across 2 or more materialized snapshots in{' '}
-                <span className="font-mono font-medium">{workspaceName}</span>
+                {compareScope === 'current_level' ? (
+                  <>
+                    Comparing{' '}
+                    <span className={`font-mono font-medium ${textPrimary}`}>
+                      {currentDiagramTitle} &rsaquo; {resolvedPageTitle}
+                    </span>{' '}
+                    &amp; descendants ({hierarchyScope.pageKeys.size}{' '}
+                    {hierarchyScope.pageKeys.size === 1 ? 'page' : 'pages'},{' '}
+                    {hierarchyScope.diagramKeys.size}{' '}
+                    {hierarchyScope.diagramKeys.size === 1 ? 'diagram' : 'diagrams'})
+                  </>
+                ) : (
+                  <>
+                    Comparing entire workspace{' '}
+                    <span className="font-mono font-medium">{workspaceName}</span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -956,7 +1158,35 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
                     </span>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className={`inline-flex rounded-lg border ${borderCol} p-0.5 ${surfaceBg} text-[11px]`}
+                      title="Compare only the current diagram/page and its descendants, or switch to the entire workspace"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCompareScope('current_level');
+                          setSelectedDiagram('all');
+                        }}
+                        className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                          compareScope === 'current_level' ? 'bg-blue-600 text-white' : textMuted
+                        }`}
+                      >
+                        Current Level ({hierarchyScope.pageKeys.size}{' '}
+                        {hierarchyScope.pageKeys.size === 1 ? 'page' : 'pages'})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCompareScope('workspace')}
+                        className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                          compareScope === 'workspace' ? 'bg-blue-600 text-white' : textMuted
+                        }`}
+                      >
+                        Entire Workspace
+                      </button>
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => setIncludeLive(v => !v)}
@@ -1008,7 +1238,7 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
 
                   {materializedSnapshots.map(s => {
                     const isSelected = selectedSnapshotIds.includes(s.id);
-                    const total = s.stats?.numericTotalGbp;
+                    const total = getSnapshotDisplayTotal(s);
                     return (
                       <button
                         key={s.id}
@@ -1304,7 +1534,26 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
                                 colSpan={columns.length + (columns.length >= 3 ? 5 : 4)}
                                 className={`py-8 text-center text-xs ${textMuted}`}
                               >
-                                No entries match the current filters.
+                                {allRows.length === 0 && compareScope === 'current_level' ? (
+                                  <div className="space-y-2">
+                                    <p>
+                                      No numeric <span className="font-mono">@number</span> tags found in{' '}
+                                      <span className="font-mono font-medium">
+                                        {currentDiagramTitle} &rsaquo; {resolvedPageTitle}
+                                      </span>{' '}
+                                      or its descendants.
+                                    </p>
+                                    <button
+                                      type="button"
+                                      onClick={() => setCompareScope('workspace')}
+                                      className="px-3 py-1 rounded-lg border border-blue-500/40 text-blue-500 hover:bg-blue-500/10 text-xs font-medium cursor-pointer"
+                                    >
+                                      Switch to Entire Workspace
+                                    </button>
+                                  </div>
+                                ) : (
+                                  'No entries match the current filters.'
+                                )}
                               </td>
                             </tr>
                           ) : (
@@ -1476,7 +1725,10 @@ export const SnapshotComparisonModal: React.FC<SnapshotComparisonModalProps> = (
           <div className="flex items-center gap-2">
             <Layers className="w-3.5 h-3.5 text-blue-500" />
             <span>
-              Matching items across snapshots by Diagram &rsaquo; Page &rsaquo; Node &rsaquo; Field.
+              {compareScope === 'current_level'
+                ? `Scoped to ${currentDiagramTitle} › ${resolvedPageTitle} and descendants`
+                : 'Scope: Entire workspace'}{' '}
+              · Matching items by Diagram &rsaquo; Page &rsaquo; Node &rsaquo; Field.
             </span>
           </div>
           <button

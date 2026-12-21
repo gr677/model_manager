@@ -181,17 +181,12 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     reader.onload = async ev => {
       try {
         const content = ev.target?.result as string;
-        const imported = workspaceService.importWorkspaceBundle(content);
+        const imported = await workspaceService.importWorkspaceBundle(content);
         const targetFilename = imported.activeDiagramFilename || 'root.json';
-        try {
-          const doc = await workspaceService.loadAndSetActiveDiagram(targetFilename, imported.id);
-          onLoadDiagram?.(doc, targetFilename, imported.id);
-        } catch {
-          const rootDoc =
-            imported.diagrams[targetFilename]?.document ||
-            workspaceService.getActiveDiagram().document;
-          onLoadDiagram?.(rootDoc, targetFilename, imported.id);
-        }
+        const targetDoc =
+          imported.diagrams[targetFilename]?.document ||
+          (await workspaceService.loadAndSetActiveDiagram(targetFilename, imported.id));
+        onLoadDiagram?.(targetDoc, targetFilename, imported.id);
         const diagCount = Object.keys(imported.diagrams).length;
         onShowNotice?.({
           type: 'success',
@@ -206,6 +201,25 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
     };
     reader.readAsText(file);
     e.target.value = '';
+  };
+
+  const handleExportWorkspaceFromHeader = async () => {
+    try {
+      const result = await workspaceService.exportWorkspaceBundle(
+        undefined,
+        document,
+        activeDiagramFilename
+      );
+      onShowNotice?.({
+        type: 'success',
+        message: `Exported "${result.workspaceName}" (${result.diagramCount} diagram${result.diagramCount === 1 ? '' : 's'}${result.snapshotCount ? `, ${result.snapshotCount} snapshot${result.snapshotCount === 1 ? '' : 's'}` : ''}) to ${result.filename}`,
+      });
+    } catch (err: any) {
+      onShowNotice?.({
+        type: 'error',
+        message: `Failed to export workspace: ${err?.message || 'Export error.'}`,
+      });
+    }
   };
 
   useEffect(() => {
@@ -1040,6 +1054,15 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
             <ChevronDown className={`w-3 h-3 text-slate-400 transition-transform ${isToolsDropdownOpen ? 'rotate-180' : ''}`} />
           </button>
 
+          {/* Keep hidden file input mounted even after the Tools menu closes so onChange reliably fires */}
+          <input
+            ref={workspaceFileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportWorkspaceFromHeader}
+            className="hidden"
+          />
+
           {isToolsDropdownOpen && (
             <div
               className={`absolute right-0 mt-1.5 w-64 border rounded-xl shadow-2xl p-1.5 z-50 text-xs backdrop-blur-md animate-in fade-in slide-in-from-top-2 ${
@@ -1080,12 +1103,12 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 type="button"
                 onClick={() => {
                   setIsToolsDropdownOpen(false);
-                  workspaceService.exportWorkspaceBundle();
+                  void handleExportWorkspaceFromHeader();
                 }}
                 className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
                   isDark ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
                 }`}
-                title="Export entire workspace with all diagrams and snapshots as a single file"
+                title="Export entire workspace with all diagrams, snapshots, scripts, and images as a single file"
               >
                 <div className="flex items-center gap-2">
                   <Download className="w-3.5 h-3.5 text-amber-500" />
@@ -1098,8 +1121,8 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setIsToolsDropdownOpen(false);
                   workspaceFileInputRef.current?.click();
+                  setIsToolsDropdownOpen(false);
                 }}
                 className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between transition-colors cursor-pointer ${
                   isDark ? 'hover:bg-slate-800 text-slate-200' : 'hover:bg-slate-100 text-slate-800'
@@ -1112,14 +1135,6 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 </div>
                 <span className="text-[10px] font-mono text-slate-400">Bundle</span>
               </button>
-
-              <input
-                ref={workspaceFileInputRef}
-                type="file"
-                accept=".json"
-                onChange={handleImportWorkspaceFromHeader}
-                className="hidden"
-              />
 
               {/* Workspace Snapshots */}
               <button

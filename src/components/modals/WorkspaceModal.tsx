@@ -31,6 +31,8 @@ interface WorkspaceModalProps {
   onLoadDiagram: (doc: DiagramDocument, filename?: string, workspaceId?: string) => void;
   theme?: AppTheme;
   onShowNotice?: (notice: { type: 'success' | 'error' | 'info'; message: string }) => void;
+  activeDocument?: DiagramDocument;
+  activeDiagramFilename?: string;
 }
 
 export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
@@ -39,6 +41,8 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   onLoadDiagram,
   theme = 'dark',
   onShowNotice,
+  activeDocument,
+  activeDiagramFilename,
 }) => {
   const [store, setStore] = useState(() => workspaceService.getStore());
   const [activeWs, setActiveWs] = useState<Workspace>(() => workspaceService.getActiveWorkspace());
@@ -159,65 +163,96 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     setIsCreatingDiagram(false);
   };
 
-  const processWorkspaceFile = (file: File) => {
+  const handleExportWorkspace = async (wsId?: string) => {
     setImportError(null);
     setImportSuccess(null);
+    const targetId = wsId || activeWs.id;
+    const isActiveWs = targetId === activeWs.id;
+    try {
+      const result = await workspaceService.exportWorkspaceBundle(
+        targetId,
+        isActiveWs ? activeDocument : undefined,
+        isActiveWs ? (activeDiagramFilename || activeWs.activeDiagramFilename) : undefined
+      );
+      const extras = [
+        result.snapshotCount ? `${result.snapshotCount} snapshot${result.snapshotCount === 1 ? '' : 's'}` : '',
+        result.scriptCount ? `${result.scriptCount} script${result.scriptCount === 1 ? '' : 's'}` : '',
+        result.imageCount ? `${result.imageCount} image${result.imageCount === 1 ? '' : 's'}` : '',
+      ].filter(Boolean);
+      const msg = `Exported workspace "${result.workspaceName}" (${result.diagramCount} diagram${result.diagramCount === 1 ? '' : 's'}${extras.length ? ', ' + extras.join(', ') : ''}) to ${result.filename}`;
+      setImportSuccess(msg);
+      onShowNotice?.({ type: 'success', message: msg });
+    } catch (err: any) {
+      const errMsg = err?.message || 'Failed to export workspace bundle.';
+      setImportError(errMsg);
+      onShowNotice?.({ type: 'error', message: errMsg });
+    }
+  };
+
+  const importWorkspaceFromContent = async (content: string) => {
+    setImportError(null);
+    setImportSuccess(null);
+    try {
+      const imported = await workspaceService.importWorkspaceBundle(content);
+      setStore({ ...workspaceService.getStore() });
+      setActiveWs({ ...imported });
+      const targetFilename = imported.activeDiagramFilename || 'root.json';
+      const targetDoc =
+        imported.diagrams[targetFilename]?.document ||
+        (await workspaceService.loadAndSetActiveDiagram(targetFilename, imported.id));
+      onLoadDiagram(targetDoc, targetFilename, imported.id);
+      const diagCount = Object.keys(imported.diagrams).length;
+      const msg = `Successfully imported workspace "${imported.name}" with ${diagCount} diagram file${diagCount === 1 ? '' : 's'}!`;
+      setImportSuccess(msg);
+      onShowNotice?.({ type: 'success', message: msg });
+    } catch (err: any) {
+      const errMsg = err?.message || 'Failed to parse workspace bundle JSON file.';
+      setImportError(errMsg);
+      onShowNotice?.({ type: 'error', message: errMsg });
+    }
+  };
+
+  const importDiagramFromContent = async (filename: string, content: string) => {
+    setImportError(null);
+    setImportSuccess(null);
+    try {
+      if (workspaceService.isWorkspaceBundle(content)) {
+        await importWorkspaceFromContent(content);
+        return;
+      }
+      const { filename: importedFilename, document: importedDoc } = workspaceService.importDiagramJson(
+        filename,
+        content
+      );
+      await workspaceService.saveCurrentDiagramToServer(importedDoc, importedFilename, activeWs.id);
+      workspaceService.setActiveDiagram(importedFilename);
+      setStore({ ...workspaceService.getStore() });
+      setActiveWs({ ...workspaceService.getActiveWorkspace() });
+      onLoadDiagram(importedDoc, importedFilename, activeWs.id);
+      const msg = `Successfully imported diagram "${importedFilename}" into workspace "${activeWs.name}"!`;
+      setImportSuccess(msg);
+      onShowNotice?.({ type: 'success', message: msg });
+    } catch (err: any) {
+      const errMsg = err?.message || 'Failed to parse diagram JSON file.';
+      setImportError(errMsg);
+      onShowNotice?.({ type: 'error', message: errMsg });
+    }
+  };
+
+  const processWorkspaceFile = (file: File) => {
     const reader = new FileReader();
     reader.onload = async event => {
-      try {
-        const content = event.target?.result as string;
-        const imported = workspaceService.importWorkspaceBundle(content);
-        setStore({ ...workspaceService.getStore() });
-        setActiveWs({ ...imported });
-        const targetFilename = imported.activeDiagramFilename || 'root.json';
-        try {
-          const doc = await workspaceService.loadAndSetActiveDiagram(targetFilename, imported.id);
-          onLoadDiagram(doc, targetFilename, imported.id);
-        } catch {
-          const rootDoc = imported.diagrams[targetFilename]?.document || workspaceService.getActiveDiagram().document;
-          onLoadDiagram(rootDoc, targetFilename, imported.id);
-        }
-        const diagCount = Object.keys(imported.diagrams).length;
-        const msg = `Successfully imported workspace "${imported.name}" with ${diagCount} diagram file${diagCount === 1 ? '' : 's'}!`;
-        setImportSuccess(msg);
-        onShowNotice?.({ type: 'success', message: msg });
-      } catch (err: any) {
-        const errMsg = err?.message || 'Failed to parse workspace bundle JSON file.';
-        setImportError(errMsg);
-        onShowNotice?.({ type: 'error', message: errMsg });
-      }
+      const content = event.target?.result as string;
+      await importWorkspaceFromContent(content);
     };
     reader.readAsText(file);
   };
 
   const processDiagramFile = (file: File) => {
-    setImportError(null);
-    setImportSuccess(null);
     const reader = new FileReader();
     reader.onload = async event => {
-      try {
-        const content = event.target?.result as string;
-        if (workspaceService.isWorkspaceBundle(content) || file.name.toLowerCase().includes('workspace')) {
-          processWorkspaceFile(file);
-          return;
-        }
-        const { filename: importedFilename, document: importedDoc } = workspaceService.importDiagramJson(
-          file.name,
-          content
-        );
-        await workspaceService.saveCurrentDiagramToServer(importedDoc, importedFilename, activeWs.id);
-        workspaceService.setActiveDiagram(importedFilename);
-        setStore({ ...workspaceService.getStore() });
-        setActiveWs({ ...workspaceService.getActiveWorkspace() });
-        onLoadDiagram(importedDoc, importedFilename, activeWs.id);
-        const msg = `Successfully imported diagram "${importedFilename}" into workspace "${activeWs.name}"!`;
-        setImportSuccess(msg);
-        onShowNotice?.({ type: 'success', message: msg });
-      } catch (err: any) {
-        const errMsg = err?.message || 'Failed to parse diagram JSON file.';
-        setImportError(errMsg);
-        onShowNotice?.({ type: 'error', message: errMsg });
-      }
+      const content = event.target?.result as string;
+      await importDiagramFromContent(file.name, content);
     };
     reader.readAsText(file);
   };
@@ -242,12 +277,12 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     if (!file) return;
     if (file.name.toLowerCase().endsWith('.json')) {
       const reader = new FileReader();
-      reader.onload = ev => {
+      reader.onload = async ev => {
         const content = ev.target?.result as string;
-        if (workspaceService.isWorkspaceBundle(content) || file.name.toLowerCase().includes('workspace')) {
-          processWorkspaceFile(file);
+        if (workspaceService.isWorkspaceBundle(content)) {
+          await importWorkspaceFromContent(content);
         } else {
-          processDiagramFile(file);
+          await importDiagramFromContent(file.name, content);
         }
       };
       reader.readAsText(file);
@@ -575,7 +610,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       <button
                         onClick={e => {
                           e.stopPropagation();
-                          workspaceService.exportWorkspaceBundle(ws.id);
+                          void handleExportWorkspace(ws.id);
                         }}
                         className="p-1 hover:bg-amber-500/20 text-slate-400 hover:text-amber-400 rounded transition-all cursor-pointer"
                         title={`Export workspace "${ws.name}" as single file`}
@@ -727,7 +762,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   <span>Import Workspace File</span>
                 </button>
                 <button
-                  onClick={() => workspaceService.exportWorkspaceBundle(activeWs.id)}
+                  onClick={() => void handleExportWorkspace(activeWs.id)}
                   className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer border ${
                     isDark
                       ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'

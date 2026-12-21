@@ -502,6 +502,184 @@ export function collectAllWorkspaceAggregationItems(
   return results;
 }
 
+export function normalizeAggregationDiagramKey(fn?: string | null): string {
+  const lower = (fn || 'root.json').trim().toLowerCase();
+  return lower.endsWith('.json') ? lower : `${lower}.json`;
+}
+
+export function buildHierarchyPageKey(diagramFilename: string, pageId: string): string {
+  return `${normalizeAggregationDiagramKey(diagramFilename)}::${pageId}`;
+}
+
+export interface HierarchyScopeResult {
+  pageKeys: Set<string>;
+  diagramKeys: Set<string>;
+}
+
+function findSnapshotDiagramEntry(
+  diagramsMap: Record<string, WorkspaceSnapshotDiagramFile> | null | undefined,
+  rawFilename?: string | null
+): { filename: string; doc: DiagramDocument } | null {
+  if (!diagramsMap || !rawFilename || typeof rawFilename !== 'string') return null;
+  const trimmed = rawFilename.trim();
+  if (!trimmed) return null;
+
+  const withJson = trimmed.toLowerCase().endsWith('.json') ? trimmed : `${trimmed}.json`;
+  const normalized = withJson.toLowerCase().replace(/[^a-z0-9._-]/g, '_');
+
+  const direct =
+    diagramsMap[trimmed] ||
+    diagramsMap[withJson] ||
+    diagramsMap[normalized];
+
+  if (direct?.document && Array.isArray(direct.document.pages)) {
+    return {
+      filename: direct.filename || withJson,
+      doc: direct.document,
+    };
+  }
+
+  const targetLower = withJson.toLowerCase();
+  const targetNormLower = normalized.toLowerCase();
+  for (const [key, entry] of Object.entries(diagramsMap)) {
+    const keyLower = key.toLowerCase();
+    const entryFnLower = (entry?.filename || '').toLowerCase();
+    if (
+      (keyLower === targetLower ||
+        keyLower === targetNormLower ||
+        entryFnLower === targetLower ||
+        entryFnLower === targetNormLower) &&
+      entry?.document &&
+      Array.isArray(entry.document.pages)
+    ) {
+      return {
+        filename: entry.filename || key,
+        doc: entry.document,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Walks the diagram hierarchy starting from (startDiagramFilename, startPageId)
+ * using the exact same rules as `collectAggregationsFromPageAndChildren`
+ * (intra-document parentId / drilldownPageId sub-pages and cross-file childDiagrams / legacyTargetPage).
+ */
+export function collectHierarchyScopeFromRoot(
+  startDiagramFilename: string,
+  startPageId: string | undefined,
+  diagramsMap: Record<string, WorkspaceSnapshotDiagramFile>,
+  fallbackStartDoc?: DiagramDocument | null
+): HierarchyScopeResult {
+  const pageKeys = new Set<string>();
+  const diagramKeys = new Set<string>();
+
+  const startEntry = findSnapshotDiagramEntry(diagramsMap, startDiagramFilename);
+  const rootFilename = startEntry?.filename || startDiagramFilename || 'root.json';
+  const rootDoc = fallbackStartDoc?.pages?.length
+    ? fallbackStartDoc
+    : startEntry?.doc || null;
+
+  if (!rootDoc || !Array.isArray(rootDoc.pages) || rootDoc.pages.length === 0) {
+    return { pageKeys, diagramKeys };
+  }
+
+  const startPage =
+    (startPageId ? rootDoc.pages.find(p => p.id === startPageId) : undefined) ||
+    (rootDoc.activePageId ? rootDoc.pages.find(p => p.id === rootDoc.activePageId) : undefined) ||
+    rootDoc.pages[0];
+
+  if (!startPage) {
+    return { pageKeys, diagramKeys };
+  }
+
+  const visitedNodeKeys = new Set<string>();
+  const queue: Array<{
+    page: DiagramPage;
+    diagramFilename: string;
+    doc: DiagramDocument;
+  }> = [];
+
+  diagramKeys.add(normalizeAggregationDiagramKey(rootFilename));
+  queue.push({ page: startPage, diagramFilename: rootFilename, doc: rootDoc });
+
+  const enqueuePage = (page: DiagramPage, diagramFilename: string, doc: DiagramDocument) => {
+    const pk = buildHierarchyPageKey(diagramFilename, page.id);
+    if (!pageKeys.has(pk)) {
+      queue.push({ page, diagramFilename, doc });
+    }
+  };
+
+  while (queue.length > 0) {
+    const { page, diagramFilename, doc } = queue.shift()!;
+    const pk = buildHierarchyPageKey(diagramFilename, page.id);
+    if (pageKeys.has(pk)) continue;
+    pageKeys.add(pk);
+
+    // 1. Traverse intra-document child pages whose parentId points to this page
+    if (Array.isArray(doc.pages)) {
+      for (const candidatePage of doc.pages) {
+        if (candidatePage.parentId && candidatePage.parentId === page.id) {
+          enqueuePage(candidatePage, diagramFilename, doc);
+        }
+      }
+    }
+
+    // 2. Scan all nodes in this page for drilldown pages and child diagram links
+    const nodes = page.nodes || [];
+    for (const node of nodes) {
+      const nodeVisitKey = `${pk}::${node.id}`;
+      if (visitedNodeKeys.has(nodeVisitKey)) continue;
+      visitedNodeKeys.add(nodeVisitKey);
+
+      if (node.drilldownPageId && Array.isArray(doc.pages)) {
+        const linkedPage = doc.pages.find(p => p.id === node.drilldownPageId);
+        if (linkedPage) {
+          enqueuePage(linkedPage, diagramFilename, doc);
+        }
+      }
+
+      const childRefs = getNodeChildDiagrams(node);
+      const candidateFilenames: string[] = childRefs.map(c => c.filename).filter(Boolean);
+      if (typeof node.data?.legacyTargetPage === 'string' && node.data.legacyTargetPage.trim()) {
+        candidateFilenames.push(node.data.legacyTargetPage.trim());
+      }
+
+      for (const rawChildFilename of candidateFilenames) {
+        const resolved = findSnapshotDiagramEntry(diagramsMap, rawChildFilename);
+        if (!resolved) continue;
+
+        const normChildKey = normalizeAggregationDiagramKey(resolved.filename);
+        if (diagramKeys.has(normChildKey)) continue;
+        diagramKeys.add(normChildKey);
+
+        const childDoc = resolved.doc;
+        if (childDoc && Array.isArray(childDoc.pages) && childDoc.pages.length > 0) {
+          const orderedPages = [...childDoc.pages].sort((a, b) => {
+            if (a.id === childDoc.activePageId) return -1;
+            if (b.id === childDoc.activePageId) return 1;
+            return 0;
+          });
+          for (const childPage of orderedPages) {
+            enqueuePage(childPage, resolved.filename, childDoc);
+          }
+        }
+      }
+    }
+  }
+
+  return { pageKeys, diagramKeys };
+}
+
+export function isEntryInHierarchyScope(
+  entry: { diagramFilename: string; pageId: string },
+  scope: HierarchyScopeResult
+): boolean {
+  return scope.pageKeys.has(buildHierarchyPageKey(entry.diagramFilename, entry.pageId));
+}
+
 /**
  * Force-evaluates all script expressions across the entire workspace and returns
  * materialized entries capturing BOTH evaluated values and function name + parameters.

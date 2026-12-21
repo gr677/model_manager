@@ -80,13 +80,13 @@ export const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({
   const themeDef = THEMES[theme] || THEMES.dark;
   const isDark = themeDef.isDark;
 
-  const handleExportWorkspace = (e?: React.MouseEvent, wsId?: string) => {
+  const handleExportWorkspace = async (e?: React.MouseEvent, wsId?: string) => {
     if (e) e.stopPropagation();
     const targetWsId = wsId || activeWs.id;
     const targetWs = store.workspaces[targetWsId] || activeWs;
     try {
-      workspaceService.exportWorkspaceBundle(targetWsId);
-      setStatusNotice(`Exported "${targetWs.name}" as single file`);
+      const result = await workspaceService.exportWorkspaceBundle(targetWsId);
+      setStatusNotice(`Exported "${targetWs.name}" (${result.diagramCount} diagram${result.diagramCount === 1 ? '' : 's'})`);
       setTimeout(() => setStatusNotice(null), 3000);
     } catch (err: any) {
       setStatusNotice(`Export failed: ${err.message || 'Error exporting'}`);
@@ -101,17 +101,14 @@ export const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({
     reader.onload = async (ev) => {
       try {
         const content = ev.target?.result as string;
-        const imported = workspaceService.importWorkspaceBundle(content);
-        setActiveWs(imported);
+        const imported = await workspaceService.importWorkspaceBundle(content);
+        setActiveWs({ ...imported });
         setStore({ ...workspaceService.getStore() });
         const targetFilename = imported.activeDiagramFilename || 'root.json';
-        try {
-          const doc = await workspaceService.loadAndSetActiveDiagram(targetFilename, imported.id);
-          onLoadDiagram(doc, targetFilename, imported.id);
-        } catch {
-          const rootDoc = imported.diagrams[targetFilename]?.document || workspaceService.getActiveDiagram().document;
-          onLoadDiagram(rootDoc, targetFilename, imported.id);
-        }
+        const targetDoc =
+          imported.diagrams[targetFilename]?.document ||
+          (await workspaceService.loadAndSetActiveDiagram(targetFilename, imported.id));
+        onLoadDiagram(targetDoc, targetFilename, imported.id);
         setStatusNotice(`Imported workspace "${imported.name}"!`);
         setTimeout(() => {
           setStatusNotice(null);
@@ -522,14 +519,6 @@ export const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({
                 </button>
               </div>
 
-              <input
-                type="file"
-                ref={fileInputRef}
-                accept=".json"
-                onChange={handleImportWorkspaceFile}
-                className="hidden"
-              />
-
               <button
                 type="button"
                 onClick={() => {
@@ -549,6 +538,15 @@ export const WorkspaceDropdown: React.FC<WorkspaceDropdownProps> = ({
           )}
         </div>
       )}
+
+      {/* Keep hidden file input mounted even if dropdown closes during file selection */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        accept=".json,application/json"
+        onChange={handleImportWorkspaceFile}
+        className="hidden"
+      />
     </div>
   );
 };

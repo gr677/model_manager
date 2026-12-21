@@ -65,6 +65,7 @@ class WorkspaceService {
   private lastServerSaveResult: ServerSaveResult | null = null;
   private serverSaveDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private preloadingWorkspaces = new Map<string, Promise<number>>();
+  private importingWorkspaceIds = new Set<string>();
 
   constructor() {
     this.store = this.loadStore();
@@ -171,15 +172,29 @@ class WorkspaceService {
 
       const activeDiag = existing?.activeDiagramFilename && mergedDiagrams[existing.activeDiagramFilename]
         ? existing.activeDiagramFilename
+        : sw.activeDiagramFilename && mergedDiagrams[sw.activeDiagramFilename]
+        ? sw.activeDiagramFilename
         : 'root.json';
+
+      const friendlyName =
+        sw.name && sw.name !== sw.id
+          ? sw.name
+          : existing?.name || sw.name || sw.id;
 
       updatedWorkspaces[sw.id] = {
         id: sw.id,
-        name: sw.name || existing?.name || sw.id,
+        name: friendlyName,
         basePath: sw.basePath || existing?.basePath || DEFAULT_BASE_PATH,
         activeDiagramFilename: activeDiag,
         diagrams: mergedDiagrams,
       };
+    }
+
+    // Preserve any workspace currently being imported so an in-flight sync never wipes it out
+    for (const pendingId of this.importingWorkspaceIds) {
+      if (!updatedWorkspaces[pendingId] && this.store.workspaces[pendingId]) {
+        updatedWorkspaces[pendingId] = this.store.workspaces[pendingId];
+      }
     }
 
     // Only update if server returned valid workspaces (at least 1)
@@ -1104,58 +1119,185 @@ class WorkspaceService {
     downloadAnchor.remove();
   }
 
-  public isWorkspaceBundle(jsonContent: string): boolean {
+  private sanitizeDiagramFilename(rawName: string): string {
+    const trimmed = String(rawName || '').trim();
+    let safe = trimmed.replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (!safe || safe === '.' || safe === '..') safe = `diagram_${Date.now()}.json`;
+    if (!safe.toLowerCase().endsWith('.json')) safe += '.json';
+    return safe;
+  }
+
+  public isWorkspaceBundle(jsonContent: string | Record<string, any>): boolean {
     try {
-      const parsed = JSON.parse(jsonContent);
-      if (parsed?.bundleType === 'omnimind_workspace_bundle') return true;
-      if (parsed?.workspace && typeof parsed.workspace === 'object' && parsed.workspace.diagrams) return true;
-      if (parsed?.name && parsed?.diagrams && typeof parsed.diagrams === 'object') return true;
+      const parsed = typeof jsonContent === 'string' ? JSON.parse(jsonContent) : jsonContent;
+      if (!parsed || typeof parsed !== 'object') return false;
+      if (parsed.bundleType === 'omnimind_workspace_bundle') return true;
+      if (parsed.workspace && typeof parsed.workspace === 'object' && parsed.workspace.diagrams && typeof parsed.workspace.diagrams === 'object') {
+        return true;
+      }
+      if (parsed.diagrams && typeof parsed.diagrams === 'object' && !Array.isArray(parsed.diagrams) && !Array.isArray(parsed.pages)) {
+        return true;
+      }
       return false;
     } catch {
       return false;
     }
   }
 
-  public exportWorkspaceBundle(
+  public async exportWorkspaceBundle(
     workspaceId?: string,
     activeDoc?: DiagramDocument,
     activeFilename?: string
-  ): void {
+  ): Promise<{
+    filename: string;
+    workspaceName: string;
+    diagramCount: number;
+    snapshotCount: number;
+    scriptCount: number;
+    imageCount: number;
+  }> {
     const ws = workspaceId ? this.store.workspaces[workspaceId] : this.getActiveWorkspace();
-    if (!ws) return;
+    if (!ws) {
+      throw new Error('Workspace not found for export.');
+    }
 
-    // If an in-memory active document is provided, update cache to ensure latest edits are included
+    // Flush unsaved active document into local cache so latest edits are always exported
     if (activeDoc) {
       const fn = activeFilename || ws.activeDiagramFilename || 'root.json';
       this.updateLocalDiagramCache(fn, activeDoc, ws.id);
     }
 
+    let bundle: any = null;
+
+    // 1. Try canonical server-side export (includes all diagrams on disk, full snapshots, scripts, and images)
+    try {
+      const resp = await fetch(`/api/workspaces/${encodeURIComponent(ws.id)}/export`);
+      const contentType = resp.headers.get('content-type') || '';
+      if (resp.ok && contentType.includes('application/json')) {
+        bundle = await resp.json();
+      }
+    } catch (err) {
+      console.warn('[WorkspaceService] Server export unavailable, falling back to client-side export:', err);
+    }
+
     const currentWs = this.store.workspaces[ws.id] || ws;
-    const diagramKeys = Object.keys(currentWs.diagrams || {});
-    const snapshots = currentWs.snapshots || this.readLocalSnapshotsMap()[currentWs.id] || [];
-    const wsToExport: Workspace = {
-      ...currentWs,
-      snapshots,
-    };
 
-    const bundle = {
-      bundleType: 'omnimind_workspace_bundle',
-      formatVersion: '1.0',
-      exportedAt: new Date().toISOString(),
-      workspaceName: wsToExport.name,
-      diagramCount: diagramKeys.length,
-      snapshotCount: snapshots.length,
-      workspace: wsToExport,
-    };
+    if (bundle && bundle.workspace && typeof bundle.workspace.diagrams === 'object') {
+      // Merge in any local-only diagrams and make sure unsaved activeDoc wins
+      const mergedDiagrams: Record<string, WorkspaceDiagram> = { ...bundle.workspace.diagrams };
+      for (const [key, entry] of Object.entries(currentWs.diagrams || {})) {
+        if (!entry?.document || !Array.isArray(entry.document.pages)) continue;
+        const safeFn = this.sanitizeDiagramFilename(entry.filename || key);
+        if (!mergedDiagrams[safeFn]) {
+          mergedDiagrams[safeFn] = {
+            filename: safeFn,
+            name: entry.name || entry.document.name || safeFn.replace(/\.json$/i, ''),
+            lastModified: entry.lastModified || new Date().toISOString(),
+            document: JSON.parse(JSON.stringify(entry.document)),
+          };
+        }
+      }
+      if (activeDoc && Array.isArray(activeDoc.pages)) {
+        const safeActiveFn = this.sanitizeDiagramFilename(activeFilename || currentWs.activeDiagramFilename || 'root.json');
+        mergedDiagrams[safeActiveFn] = {
+          filename: safeActiveFn,
+          name: activeDoc.name || mergedDiagrams[safeActiveFn]?.name || safeActiveFn.replace(/\.json$/i, ''),
+          lastModified: new Date().toISOString(),
+          document: JSON.parse(JSON.stringify(activeDoc)),
+        };
+        bundle.workspace.activeDiagramFilename = safeActiveFn;
+      }
+      // Prefer friendly display name from local store if server only had folder ID
+      if (currentWs.name && bundle.workspace.name === bundle.workspace.id) {
+        bundle.workspace.name = currentWs.name;
+        bundle.workspaceName = currentWs.name;
+      }
+      bundle.workspace.diagrams = mergedDiagrams;
+      bundle.diagramCount = Object.keys(mergedDiagrams).length;
+      bundle.snapshotCount = Array.isArray(bundle.workspace.snapshots) ? bundle.workspace.snapshots.length : 0;
+      bundle.scriptCount = bundle.workspace.scripts && typeof bundle.workspace.scripts === 'object'
+        ? Object.keys(bundle.workspace.scripts).length
+        : 0;
+      bundle.imageCount = Array.isArray(bundle.workspace.imageFiles) ? bundle.workspace.imageFiles.length : 0;
+    } else {
+      // 2. Client-side fallback (preload all diagrams & full snapshots if server is reachable)
+      await this.preloadAllDiagramsInWorkspace(ws.id, {
+        forceRefresh: false,
+        skipFilename: activeDoc ? (activeFilename || ws.activeDiagramFilename || 'root.json') : undefined,
+      }).catch(() => {});
 
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(bundle, null, 2));
+      const refreshedWs = this.store.workspaces[ws.id] || currentWs;
+      const diagrams: Record<string, WorkspaceDiagram> = {};
+      for (const [key, entry] of Object.entries(refreshedWs.diagrams || {})) {
+        if (!entry?.document || !Array.isArray(entry.document.pages)) continue;
+        const safeFn = this.sanitizeDiagramFilename(entry.filename || key);
+        diagrams[safeFn] = {
+          filename: safeFn,
+          name: entry.name || entry.document.name || safeFn.replace(/\.json$/i, ''),
+          lastModified: entry.lastModified || new Date().toISOString(),
+          document: JSON.parse(JSON.stringify(entry.document)),
+        };
+      }
+      if (activeDoc && Array.isArray(activeDoc.pages)) {
+        const safeActiveFn = this.sanitizeDiagramFilename(activeFilename || refreshedWs.activeDiagramFilename || 'root.json');
+        diagrams[safeActiveFn] = {
+          filename: safeActiveFn,
+          name: activeDoc.name || safeActiveFn.replace(/\.json$/i, ''),
+          lastModified: new Date().toISOString(),
+          document: JSON.parse(JSON.stringify(activeDoc)),
+        };
+      }
+
+      const snapshots = this.readLocalSnapshotsMap()[refreshedWs.id] || [];
+      const activeFn = refreshedWs.activeDiagramFilename && diagrams[refreshedWs.activeDiagramFilename]
+        ? refreshedWs.activeDiagramFilename
+        : diagrams['root.json']
+        ? 'root.json'
+        : Object.keys(diagrams)[0] || 'root.json';
+
+      bundle = {
+        bundleType: 'omnimind_workspace_bundle',
+        formatVersion: '1.1',
+        exportedAt: new Date().toISOString(),
+        workspaceName: refreshedWs.name,
+        diagramCount: Object.keys(diagrams).length,
+        snapshotCount: snapshots.length,
+        scriptCount: 0,
+        imageCount: 0,
+        workspace: {
+          id: refreshedWs.id,
+          name: refreshedWs.name,
+          basePath: refreshedWs.basePath || DEFAULT_BASE_PATH,
+          activeDiagramFilename: activeFn,
+          diagrams,
+          snapshots,
+          scripts: {},
+          imageFiles: [],
+        },
+      };
+    }
+
+    const safeName = (bundle.workspace.name || currentWs.name || 'workspace').replace(/[^a-zA-Z0-9_\-]/g, '_');
+    const downloadFilename = `${safeName}_workspace.json`;
+    const jsonString = JSON.stringify(bundle, null, 2);
+    const blob = new Blob([jsonString], { type: 'application/json;charset=utf-8' });
+    const objectUrl = URL.createObjectURL(blob);
     const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', dataStr);
-    const safeName = currentWs.name.replace(/[^a-zA-Z0-9_\-]/g, '_');
-    downloadAnchor.setAttribute('download', `${safeName}_workspace.json`);
+    downloadAnchor.setAttribute('href', objectUrl);
+    downloadAnchor.setAttribute('download', downloadFilename);
     document.body.appendChild(downloadAnchor);
     downloadAnchor.click();
     downloadAnchor.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+
+    return {
+      filename: downloadFilename,
+      workspaceName: bundle.workspace.name || currentWs.name,
+      diagramCount: bundle.diagramCount || Object.keys(bundle.workspace.diagrams || {}).length,
+      snapshotCount: bundle.snapshotCount || 0,
+      scriptCount: bundle.scriptCount || 0,
+      imageCount: bundle.imageCount || 0,
+    };
   }
 
   public importDiagramJson(filename: string, jsonContent: string): { filename: string; document: DiagramDocument } {
@@ -1181,121 +1323,233 @@ class WorkspaceService {
     return { filename: uniqueFilename, document: created };
   }
 
-  public importWorkspaceBundle(jsonContent: string | Record<string, any>, options?: { customName?: string }): Workspace {
+  public async importWorkspaceBundle(
+    jsonContent: string | Record<string, any>,
+    options?: { customName?: string }
+  ): Promise<Workspace> {
     const parsed = typeof jsonContent === 'string' ? JSON.parse(jsonContent) : jsonContent;
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('Invalid JSON file. Expected a workspace bundle object.');
+    }
     const wsData: any =
-      parsed.workspace ||
-      (parsed.bundleType === 'omnimind_workspace_bundle' ? parsed.workspace : null) ||
+      (parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : null) ||
       parsed;
 
-    if (!wsData || typeof wsData !== 'object' || !wsData.name || !wsData.diagrams || typeof wsData.diagrams !== 'object') {
-      throw new Error('Invalid workspace bundle format. Expected a workspace JSON file containing diagrams.');
+    const rawDiagrams = wsData?.diagrams;
+    if (!rawDiagrams || typeof rawDiagrams !== 'object' || Array.isArray(rawDiagrams)) {
+      throw new Error('Invalid workspace bundle format. Expected a workspace JSON file containing a "diagrams" object.');
     }
 
-    const rawDiagrams = wsData.diagrams as Record<string, any>;
     const diagramKeys = Object.keys(rawDiagrams);
     if (diagramKeys.length === 0) {
       throw new Error('Workspace bundle contains no diagram files.');
     }
 
-    // Normalize all diagram entries so both { filename, document: {...} } and direct DiagramDocuments work
+    // Normalize all diagram entries with sanitized filenames matching server.ts
     const normalizedDiagrams: Record<string, WorkspaceDiagram> = {};
     for (const [key, val] of Object.entries(rawDiagrams)) {
       const entry = val as any;
-      if (!entry) continue;
-      const fn = entry.filename || key;
-      if (entry.document && Array.isArray(entry.document.pages)) {
-        normalizedDiagrams[fn] = {
-          filename: fn,
-          name: entry.name || fn.replace('.json', ''),
-          lastModified: entry.lastModified || new Date().toISOString(),
-          document: entry.document,
-        };
-      } else if (Array.isArray(entry.pages)) {
-        normalizedDiagrams[fn] = {
-          filename: fn,
-          name: entry.name || fn.replace('.json', ''),
-          lastModified: entry.updatedAt || new Date().toISOString(),
-          document: entry as DiagramDocument,
-        };
-      } else {
-        normalizedDiagrams[fn] = entry;
-      }
+      if (!entry || typeof entry !== 'object') continue;
+      const docCandidate =
+        entry.document && Array.isArray(entry.document.pages)
+          ? entry.document
+          : Array.isArray(entry.pages)
+          ? (entry as DiagramDocument)
+          : null;
+      if (!docCandidate) continue;
+
+      const fn = this.sanitizeDiagramFilename(entry.filename || key);
+      normalizedDiagrams[fn] = {
+        filename: fn,
+        name: entry.name || docCandidate.name || fn.replace(/\.json$/i, ''),
+        lastModified: entry.lastModified || docCandidate.updatedAt || new Date().toISOString(),
+        document: JSON.parse(JSON.stringify(docCandidate)),
+      };
     }
-
-    // Determine unique name to avoid colliding with existing workspaces
-    const existingNames = new Set(
-      Object.values(this.store.workspaces).map(w => w.name.trim().toLowerCase())
-    );
-
-    let candidateName = options?.customName || wsData.name;
-    if (existingNames.has(candidateName.toLowerCase())) {
-      candidateName = `${candidateName} (Imported)`;
-      let counter = 2;
-      while (existingNames.has(candidateName.toLowerCase())) {
-        candidateName = `${wsData.name} (Imported ${counter})`;
-        counter++;
-      }
-    }
-
-    const safeBaseId = candidateName.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_') || `workspace_${Date.now()}`;
-    const newId = this.store.workspaces[safeBaseId]
-      ? `${safeBaseId}_${Date.now().toString().slice(-4)}`
-      : safeBaseId;
 
     const normalizedKeys = Object.keys(normalizedDiagrams);
+    if (normalizedKeys.length === 0) {
+      throw new Error('Workspace bundle contains no valid diagram documents (each diagram must have a "pages" array).');
+    }
+
+    // Guarantee root.json exists as workspace entrypoint
+    const rawActiveFn = wsData.activeDiagramFilename
+      ? this.sanitizeDiagramFilename(wsData.activeDiagramFilename)
+      : '';
     const targetFilename =
-      wsData.activeDiagramFilename && normalizedDiagrams[wsData.activeDiagramFilename]
-        ? wsData.activeDiagramFilename
+      rawActiveFn && normalizedDiagrams[rawActiveFn]
+        ? rawActiveFn
         : normalizedDiagrams['root.json']
         ? 'root.json'
         : normalizedKeys[0];
 
-    const importedWs: Workspace = {
-      ...wsData,
-      id: newId,
-      name: candidateName,
-      activeDiagramFilename: targetFilename,
-      diagrams: normalizedDiagrams,
-      snapshots: Array.isArray(wsData.snapshots) ? wsData.snapshots : [],
-      images: Array.isArray(wsData.images) ? wsData.images : [],
-    };
+    if (!normalizedDiagrams['root.json']) {
+      normalizedDiagrams['root.json'] = {
+        filename: 'root.json',
+        name: normalizedDiagrams[targetFilename].name,
+        lastModified: new Date().toISOString(),
+        document: JSON.parse(JSON.stringify(normalizedDiagrams[targetFilename].document)),
+      };
+    }
 
-    this.store.workspaces[newId] = importedWs;
-    this.store.activeWorkspaceId = newId;
-    this.saveStore();
-
-    // Register workspace directory on server disk
-    fetch('/api/workspaces', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: candidateName,
-        id: newId,
-        diagramType: normalizedDiagrams[targetFilename]?.document?.pages?.[0]?.diagramType || 'generic',
-        templateDoc: normalizedDiagrams[targetFilename]?.document,
-      }),
-    })
-      .then(() => {
-        // Persist all diagram files to server disk
-        for (const [filename, fileEntry] of Object.entries(importedWs.diagrams)) {
-          if (fileEntry?.document) {
-            this.saveCurrentDiagramToServer(fileEntry.document, filename, newId).catch(() => {});
-          }
-        }
-      })
-      .catch(() => {});
-
-    if (importedWs.snapshots && importedWs.snapshots.length > 0) {
-      try {
-        this.writeLocalSnapshotsForWorkspace(newId, importedWs.snapshots);
-      } catch {
-        // Ignore local storage error
+    const rawName = String(options?.customName || wsData.name || parsed.workspaceName || 'Imported Workspace').trim() || 'Imported Workspace';
+    const existingNames = new Set(
+      Object.values(this.store.workspaces).map(w => w.name.trim().toLowerCase())
+    );
+    let candidateName = rawName;
+    if (existingNames.has(candidateName.toLowerCase())) {
+      candidateName = `${rawName} (Imported)`;
+      let counter = 2;
+      while (existingNames.has(candidateName.toLowerCase())) {
+        candidateName = `${rawName} (Imported ${counter})`;
+        counter++;
       }
     }
 
-    this.notify();
-    return importedWs;
+    const safeBaseId =
+      candidateName.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '') ||
+      `workspace_${Date.now()}`;
+    let newId = safeBaseId;
+    if (this.store.workspaces[newId]) {
+      let suffix = 2;
+      while (this.store.workspaces[`${safeBaseId}_${suffix}`]) suffix++;
+      newId = `${safeBaseId}_${suffix}`;
+    }
+
+    const snapshotsToImport: WorkspaceSnapshot[] = Array.isArray(wsData.snapshots)
+      ? wsData.snapshots
+      : Array.isArray(parsed.snapshots)
+      ? parsed.snapshots
+      : [];
+    const scriptsToImport: Record<string, string> =
+      wsData.scripts && typeof wsData.scripts === 'object' ? wsData.scripts : {};
+    const imageFilesToImport: Array<{ filename: string; mimeType?: string; dataUrl: string }> =
+      Array.isArray(wsData.imageFiles) ? wsData.imageFiles : [];
+
+    const trackedIds = new Set<string>([newId]);
+    this.importingWorkspaceIds.add(newId);
+    try {
+      let finalWs: Workspace | null = null;
+
+      // 1. Primary path: atomic server-side import endpoint
+      try {
+        const resp = await fetch('/api/workspaces/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetId: newId,
+            customName: candidateName,
+            sourceWorkspaceId: wsData.id || '',
+            workspace: {
+              id: wsData.id,
+              name: candidateName,
+              activeDiagramFilename: targetFilename,
+              diagrams: normalizedDiagrams,
+              snapshots: snapshotsToImport,
+              scripts: scriptsToImport,
+              imageFiles: imageFilesToImport,
+            },
+          }),
+        });
+
+        const contentType = resp.headers.get('content-type') || '';
+        if (resp.ok && contentType.includes('application/json')) {
+          const data = await resp.json();
+          if (data?.success && data?.workspace?.id) {
+            const srvWs = data.workspace;
+            const resolvedId: string = srvWs.id;
+            trackedIds.add(resolvedId);
+            this.importingWorkspaceIds.add(resolvedId);
+            finalWs = {
+              id: resolvedId,
+              name: srvWs.name || candidateName,
+              basePath: srvWs.basePath || wsData.basePath || DEFAULT_BASE_PATH,
+              activeDiagramFilename: srvWs.activeDiagramFilename || targetFilename,
+              diagrams: srvWs.diagrams || normalizedDiagrams,
+              images: Array.isArray(wsData.images) ? wsData.images : [],
+            };
+          }
+        } else if (contentType.includes('application/json')) {
+          const errBody = await resp.json().catch(() => ({}));
+          if (resp.status >= 400 && resp.status < 500 && errBody?.error) {
+            throw new Error(errBody.error);
+          }
+          console.warn('[WorkspaceService] /api/workspaces/import returned HTTP', resp.status, errBody);
+        }
+      } catch (err: any) {
+        if (err?.message && /no valid diagram|contains no diagram|Invalid target/i.test(err.message)) {
+          throw err;
+        }
+        console.warn('[WorkspaceService] Atomic server import unavailable, falling back to sequential persistence:', err);
+      }
+
+      // 2. Fallback path (older server or offline): create workspace & upload files/snapshots sequentially
+      if (!finalWs) {
+        let resolvedFallbackId = newId;
+        try {
+          const createResp = await fetch('/api/workspaces', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              id: newId,
+              name: candidateName,
+              activeDiagramFilename: targetFilename,
+              diagramType: normalizedDiagrams['root.json']?.document?.pages?.[0]?.diagramType || 'generic',
+              templateDoc: normalizedDiagrams['root.json']?.document,
+            }),
+          });
+          if (createResp.ok && (createResp.headers.get('content-type') || '').includes('application/json')) {
+            const created = await createResp.json().catch(() => null);
+            if (created?.id && typeof created.id === 'string') {
+              resolvedFallbackId = created.id;
+              trackedIds.add(resolvedFallbackId);
+              this.importingWorkspaceIds.add(resolvedFallbackId);
+            }
+          }
+
+          for (const [filename, fileEntry] of Object.entries(normalizedDiagrams)) {
+            if (fileEntry?.document) {
+              await this.saveCurrentDiagramToServer(fileEntry.document, filename, resolvedFallbackId);
+            }
+          }
+          for (const snap of snapshotsToImport) {
+            await fetch(`/api/workspaces/${encodeURIComponent(resolvedFallbackId)}/snapshots`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ ...snap, workspaceId: resolvedFallbackId }),
+            }).catch(() => {});
+          }
+        } catch (err) {
+          console.warn('[WorkspaceService] Offline/local-only workspace import:', err);
+        }
+
+        finalWs = {
+          id: resolvedFallbackId,
+          name: candidateName,
+          basePath: wsData.basePath || this.getActiveWorkspace()?.basePath || DEFAULT_BASE_PATH,
+          activeDiagramFilename: targetFilename,
+          diagrams: normalizedDiagrams,
+          images: Array.isArray(wsData.images) ? wsData.images : [],
+        };
+      }
+
+      // Keep snapshots out of the main workspace store to avoid blowing localStorage quota
+      this.store.workspaces[finalWs.id] = finalWs;
+      this.store.activeWorkspaceId = finalWs.id;
+      this.saveStore();
+
+      if (snapshotsToImport.length > 0) {
+        const normalizedSnaps = snapshotsToImport.map(s => ({ ...s, workspaceId: finalWs!.id }));
+        this.writeLocalSnapshotsForWorkspace(finalWs.id, normalizedSnaps);
+      }
+
+      this.notify();
+      return finalWs;
+    } finally {
+      for (const id of trackedIds) {
+        this.importingWorkspaceIds.delete(id);
+      }
+    }
   }
 
   public async uploadWorkspaceImage(

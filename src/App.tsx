@@ -2635,6 +2635,8 @@ export default function App() {
         workspaceName={activeWs.name}
         activeDocument={document}
         activeDiagramFilename={activeWs.activeDiagramFilename || 'root.json'}
+        activePageId={currentPage?.id}
+        activePageTitle={currentPage?.title}
         theme={settings.theme}
         onOpenSnapshotsModal={() => setIsVersionsModalOpen(true)}
         onCreateSnapshot={handleCreateWorkspaceSnapshot}
@@ -2704,6 +2706,8 @@ export default function App() {
         onLoadDiagram={handleLoadWorkspaceDiagram}
         theme={settings.theme}
         onShowNotice={setImageNotice}
+        activeDocument={document}
+        activeDiagramFilename={activeWs.activeDiagramFilename}
       />
 
       <SettingsModal

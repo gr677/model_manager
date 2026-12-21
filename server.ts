@@ -1279,6 +1279,82 @@ app.post('/api/storage/config', (req: Request, res: Response) => {
   });
 });
 
+const WORKSPACE_META_FILE = '.workspace_meta.json';
+
+async function readWorkspaceMeta(wsPath: string): Promise<{ name?: string; activeDiagramFilename?: string; basePath?: string }> {
+  try {
+    const metaPath = path.join(wsPath, WORKSPACE_META_FILE);
+    if (fs.existsSync(metaPath)) {
+      const raw = await fsp.readFile(metaPath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore invalid meta
+  }
+  return {};
+}
+
+async function writeWorkspaceMeta(
+  wsPath: string,
+  meta: { name?: string; activeDiagramFilename?: string; basePath?: string }
+): Promise<void> {
+  try {
+    const metaPath = path.join(wsPath, WORKSPACE_META_FILE);
+    await fsp.writeFile(metaPath, JSON.stringify(meta, null, 2), 'utf-8');
+  } catch (err: any) {
+    logDebug('warn', 'STORAGE WORKSPACE', `Failed to write workspace meta: ${err?.message || err}`);
+  }
+}
+
+function getMimeTypeFromFilename(filename: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  switch (ext) {
+    case '.png': return 'image/png';
+    case '.jpg':
+    case '.jpeg': return 'image/jpeg';
+    case '.gif': return 'image/gif';
+    case '.webp': return 'image/webp';
+    case '.svg': return 'image/svg+xml';
+    case '.bmp': return 'image/bmp';
+    case '.ico': return 'image/x-icon';
+    default: return 'application/octet-stream';
+  }
+}
+
+function rewriteWorkspaceImageUrls(value: any, sourceWsId: string, targetWsId: string): any {
+  if (!sourceWsId || !targetWsId || sourceWsId === targetWsId) return value;
+  const rawToken = `/api/workspaces/${sourceWsId}/images/`;
+  const encodedToken = `/api/workspaces/${encodeURIComponent(sourceWsId)}/images/`;
+  const replacement = `/api/workspaces/${encodeURIComponent(targetWsId)}/images/`;
+
+  if (typeof value === 'string') {
+    let out = value;
+    if (out.includes(rawToken)) out = out.split(rawToken).join(replacement);
+    if (out.includes(encodedToken)) out = out.split(encodedToken).join(replacement);
+    return out;
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => rewriteWorkspaceImageUrls(item, sourceWsId, targetWsId));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = rewriteWorkspaceImageUrls(v, sourceWsId, targetWsId);
+    }
+    return out;
+  }
+  return value;
+}
+
+function ensureJsonFilename(rawName: string): string {
+  const trimmed = String(rawName || '').trim();
+  let safe = sanitizeName(trimmed);
+  if (!safe || safe === '.' || safe === '..') safe = `diagram_${Date.now()}.json`;
+  if (!safe.toLowerCase().endsWith('.json')) safe += '.json';
+  return safe;
+}
+
 // 3. List all workspaces and their files on server disk (in <workspace>/data/)
 app.get('/api/workspaces', async (req: Request, res: Response) => {
   try {
@@ -1300,6 +1376,8 @@ app.get('/api/workspaces', async (req: Request, res: Response) => {
         await fsp.mkdir(dataPath, { recursive: true });
         await fsp.mkdir(imagesPath, { recursive: true });
         await fsp.mkdir(scriptsPath, { recursive: true });
+
+        const meta = await readWorkspaceMeta(wsPath);
 
         // Seed default scripts if not present
         const assetScript = path.join(scriptsPath, 'asset.py');
@@ -1350,9 +1428,10 @@ app.get('/api/workspaces', async (req: Request, res: Response) => {
 
         return {
           id: wsId,
-          name: wsId,
+          name: (typeof meta.name === 'string' && meta.name.trim()) ? meta.name.trim() : wsId,
           basePath: normalizeToWindowsPath(getConfiguredRootDir()),
           defaultEntrypoint: 'root.json',
+          activeDiagramFilename: meta.activeDiagramFilename,
           files,
         };
       })
@@ -1369,19 +1448,34 @@ app.get('/api/workspaces', async (req: Request, res: Response) => {
 // 4. Create new workspace on server disk with data/root.json
 app.post('/api/workspaces', async (req: Request, res: Response) => {
   try {
-    const rawName = req.body.name || `workspace_${Date.now()}`;
-    const safeId = sanitizeName(rawName.trim().toLowerCase()) || `workspace_${Date.now()}`;
+    const rawName = String(req.body?.name || `workspace_${Date.now()}`);
+    const requestedId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    const safeId =
+      sanitizeName((requestedId || rawName).trim().toLowerCase()).replace(/^\.+/, '_') ||
+      `workspace_${Date.now()}`;
     const storageDir = getPhysicalStorageDir();
-    const wsDir = path.join(storageDir, safeId);
+    const wsDir = path.resolve(storageDir, safeId);
+    if (!wsDir.startsWith(path.resolve(storageDir) + path.sep)) {
+      return res.status(400).json({ error: 'Invalid workspace ID' });
+    }
     const dataDir = path.join(wsDir, 'data');
     const imagesDir = path.join(wsDir, 'images');
     await fsp.mkdir(dataDir, { recursive: true });
     await fsp.mkdir(imagesDir, { recursive: true });
 
+    const displayName = rawName.trim() || safeId;
+    if (displayName !== safeId || req.body?.activeDiagramFilename) {
+      await writeWorkspaceMeta(wsDir, {
+        name: displayName,
+        activeDiagramFilename: req.body?.activeDiagramFilename || 'root.json',
+        basePath: getConfiguredRootDir(),
+      });
+    }
+
     const rootPath = path.join(dataDir, 'root.json');
     const winPath = toWindowsPath(getConfiguredRootDir(), safeId, 'root.json');
 
-    logDebug('info', 'STORAGE WORKSPACE', `Creating workspace "${safeId}" at ${dataDir}`);
+    logDebug('info', 'STORAGE WORKSPACE', `Creating workspace "${safeId}" (${displayName}) at ${dataDir}`);
 
     // Create empty data/root.json starting point with requested diagramType (default: mindmap)
     if (!fs.existsSync(rootPath)) {
@@ -1390,7 +1484,7 @@ app.post('/api/workspaces', async (req: Request, res: Response) => {
       if (!templateDoc) {
         const emptyStarterPage: DiagramPage = {
           id: `page-${requestedType}-${Date.now()}`,
-          title: req.body.name || 'Main Diagram',
+          title: displayName || 'Main Diagram',
           diagramType: requestedType,
           description: '',
           viewport: { x: 50, y: 50, zoom: 1 },
@@ -1399,7 +1493,7 @@ app.post('/api/workspaces', async (req: Request, res: Response) => {
         };
         templateDoc = {
           id: `doc-${safeId}-root`,
-          name: `${req.body.name || safeId} Architecture`,
+          name: `${displayName} Architecture`,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           activePageId: emptyStarterPage.id,
@@ -1414,13 +1508,13 @@ app.post('/api/workspaces', async (req: Request, res: Response) => {
         };
       }
       await fsp.writeFile(rootPath, JSON.stringify(templateDoc, null, 2), 'utf-8');
-      logDebug('success', 'STORAGE WORKSPACE', `Initialized empty root.json (${requestedType}) in workspace "${safeId}"`);
+      logDebug('success', 'STORAGE WORKSPACE', `Initialized root.json (${requestedType}) in workspace "${safeId}"`);
     }
 
     res.status(201).json({
       success: true,
       id: safeId,
-      name: req.body.name || safeId,
+      name: displayName,
       basePath: getConfiguredRootDir(),
       entrypoint: 'root.json',
       physicalPath: rootPath,
@@ -1429,6 +1523,390 @@ app.post('/api/workspaces', async (req: Request, res: Response) => {
   } catch (err: any) {
     logDebug('error', 'STORAGE WORKSPACE', `Failed to create workspace "${req.body?.name}": ${err.message}`, err.stack);
     res.status(500).json({ error: err.message || 'Failed to create workspace on server disk' });
+  }
+});
+
+// 4b. Import an entire workspace bundle atomically onto server disk
+app.post('/api/workspaces/import', async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const wsPayload = body.workspace && typeof body.workspace === 'object' ? body.workspace : body;
+    const rawDiagrams = wsPayload.diagrams;
+    if (!rawDiagrams || typeof rawDiagrams !== 'object' || Object.keys(rawDiagrams).length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Workspace bundle contains no diagram files.',
+      });
+    }
+
+    const storageDir = path.resolve(getPhysicalStorageDir());
+    await fsp.mkdir(storageDir, { recursive: true });
+    const existingEntries = await fsp.readdir(storageDir, { withFileTypes: true });
+    const existingIds = new Set(
+      existingEntries.filter(e => e.isDirectory() && !e.name.startsWith('.')).map(e => e.name.toLowerCase())
+    );
+    const existingNames = new Set<string>();
+    for (const entry of existingEntries) {
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+      existingNames.add(entry.name.toLowerCase());
+      const meta = await readWorkspaceMeta(path.join(storageDir, entry.name));
+      if (meta.name) existingNames.add(meta.name.trim().toLowerCase());
+    }
+
+    const baseName = String(body.customName || wsPayload.name || body.workspaceName || 'Imported Workspace').trim() || 'Imported Workspace';
+    let finalName = baseName;
+    if (existingNames.has(finalName.toLowerCase())) {
+      finalName = `${baseName} (Imported)`;
+      let counter = 2;
+      while (existingNames.has(finalName.toLowerCase())) {
+        finalName = `${baseName} (Imported ${counter})`;
+        counter++;
+      }
+    }
+
+    const requestedId = typeof body.targetId === 'string' && body.targetId.trim()
+      ? sanitizeName(body.targetId.trim().toLowerCase()).replace(/^\.+/, '_')
+      : '';
+    const baseId = requestedId ||
+      sanitizeName(finalName.trim().toLowerCase()).replace(/^\.+/, '_').replace(/[^a-z0-9_-]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, '') ||
+      `workspace_${Date.now()}`;
+
+    let finalId = baseId;
+    if (existingIds.has(finalId.toLowerCase())) {
+      let suffix = 2;
+      while (existingIds.has(`${baseId}_${suffix}`.toLowerCase())) suffix++;
+      finalId = `${baseId}_${suffix}`;
+    }
+
+    const wsDir = path.resolve(storageDir, finalId);
+    if (!wsDir.startsWith(storageDir + path.sep)) {
+      return res.status(400).json({ success: false, error: 'Invalid target workspace ID.' });
+    }
+    const dataDir = path.join(wsDir, 'data');
+    const imagesDir = path.join(wsDir, 'images');
+    const scriptsDir = path.join(wsDir, 'scripts');
+    const snapshotsDir = path.join(wsDir, 'snapshots');
+    await fsp.mkdir(dataDir, { recursive: true });
+    await fsp.mkdir(imagesDir, { recursive: true });
+    await fsp.mkdir(scriptsDir, { recursive: true });
+    await fsp.mkdir(snapshotsDir, { recursive: true });
+
+    const sourceWsId = String(body.sourceWorkspaceId || wsPayload.id || '').trim();
+    const shouldRewriteImages = Array.isArray(body.imageFiles || wsPayload.imageFiles) && (body.imageFiles || wsPayload.imageFiles).length > 0;
+
+    // 1. Write bundled image files first (if present)
+    const imageFiles = Array.isArray(body.imageFiles)
+      ? body.imageFiles
+      : Array.isArray(wsPayload.imageFiles)
+      ? wsPayload.imageFiles
+      : [];
+    let writtenImageCount = 0;
+    for (const img of imageFiles) {
+      if (!img || typeof img !== 'object' || !img.filename || typeof img.dataUrl !== 'string') continue;
+      const safeImgName = sanitizeName(path.basename(String(img.filename)));
+      if (!safeImgName) continue;
+      const m = img.dataUrl.match(/^data:[^;]+;base64,(.+)$/s);
+      if (!m) continue;
+      const destImgPath = path.resolve(imagesDir, safeImgName);
+      if (!destImgPath.startsWith(imagesDir + path.sep)) continue;
+      try {
+        await fsp.writeFile(destImgPath, Buffer.from(m[1], 'base64'));
+        writtenImageCount++;
+      } catch (err: any) {
+        logDebug('warn', 'STORAGE IMPORT', `Skipped image "${safeImgName}": ${err?.message || err}`);
+      }
+    }
+
+    // 2. Normalize and write all diagram files
+    const writtenDiagrams: Record<string, { filename: string; name: string; lastModified: string; document: any }> = {};
+    const filesMeta: Array<{ filename: string; name: string; isRoot: boolean; sizeBytes: number; lastModified: string; physicalPath: string; configuredPath: string }> = [];
+
+    for (const [rawKey, rawEntry] of Object.entries<any>(rawDiagrams)) {
+      if (!rawEntry || typeof rawEntry !== 'object') continue;
+      const docCandidate = rawEntry.document && Array.isArray(rawEntry.document.pages)
+        ? rawEntry.document
+        : Array.isArray(rawEntry.pages)
+        ? rawEntry
+        : null;
+      if (!docCandidate) continue;
+
+      const safeFile = ensureJsonFilename(rawEntry.filename || rawKey);
+      const destPath = path.resolve(dataDir, safeFile);
+      if (!destPath.startsWith(dataDir + path.sep)) continue;
+
+      const processedDoc = shouldRewriteImages && sourceWsId
+        ? rewriteWorkspaceImageUrls(docCandidate, sourceWsId, finalId)
+        : docCandidate;
+      const jsonStr = JSON.stringify(processedDoc, null, 2);
+      await fsp.writeFile(destPath, jsonStr, 'utf-8');
+      const stats = await fsp.stat(destPath);
+      const lastModified = String(rawEntry.lastModified || processedDoc.updatedAt || stats.mtime.toISOString());
+      const name = String(rawEntry.name || processedDoc.name || safeFile.replace(/\.json$/i, ''));
+
+      writtenDiagrams[safeFile] = { filename: safeFile, name, lastModified, document: processedDoc };
+      filesMeta.push({
+        filename: safeFile,
+        name,
+        isRoot: safeFile === 'root.json',
+        sizeBytes: stats.size,
+        lastModified,
+        physicalPath: destPath,
+        configuredPath: toWindowsPath(getConfiguredRootDir(), finalId, safeFile),
+      });
+    }
+
+    const writtenKeys = Object.keys(writtenDiagrams);
+    if (writtenKeys.length === 0) {
+      await fsp.rm(wsDir, { recursive: true, force: true }).catch(() => {});
+      return res.status(400).json({
+        success: false,
+        error: 'Workspace bundle did not contain any valid diagram documents (missing "pages" array).',
+      });
+    }
+
+    // Ensure root.json exists as required entrypoint
+    const rawActiveFn = wsPayload.activeDiagramFilename ? ensureJsonFilename(wsPayload.activeDiagramFilename) : '';
+    const activeFn = rawActiveFn && writtenDiagrams[rawActiveFn]
+      ? rawActiveFn
+      : writtenDiagrams['root.json']
+      ? 'root.json'
+      : writtenKeys[0];
+
+    if (!writtenDiagrams['root.json']) {
+      const rootDoc = JSON.parse(JSON.stringify(writtenDiagrams[activeFn].document));
+      const rootPath = path.join(dataDir, 'root.json');
+      const rootJsonStr = JSON.stringify(rootDoc, null, 2);
+      await fsp.writeFile(rootPath, rootJsonStr, 'utf-8');
+      const st = await fsp.stat(rootPath);
+      writtenDiagrams['root.json'] = {
+        filename: 'root.json',
+        name: writtenDiagrams[activeFn].name,
+        lastModified: st.mtime.toISOString(),
+        document: rootDoc,
+      };
+      filesMeta.push({
+        filename: 'root.json',
+        name: writtenDiagrams[activeFn].name,
+        isRoot: true,
+        sizeBytes: st.size,
+        lastModified: st.mtime.toISOString(),
+        physicalPath: rootPath,
+        configuredPath: toWindowsPath(getConfiguredRootDir(), finalId, 'root.json'),
+      });
+    }
+
+    // 3. Write bundled scripts (if present)
+    const scriptsObj = body.scripts || wsPayload.scripts;
+    let writtenScriptCount = 0;
+    if (scriptsObj && typeof scriptsObj === 'object') {
+      for (const [rawScript, code] of Object.entries<any>(scriptsObj)) {
+        if (typeof code !== 'string') continue;
+        const safeScript = sanitizeName(path.basename(rawScript));
+        if (!safeScript.toLowerCase().endsWith('.py')) continue;
+        const destScript = path.resolve(scriptsDir, safeScript);
+        if (!destScript.startsWith(scriptsDir + path.sep)) continue;
+        await fsp.writeFile(destScript, code, 'utf-8');
+        writtenScriptCount++;
+      }
+    }
+
+    // 4. Write bundled snapshots (if present)
+    const snapshotsList = Array.isArray(body.snapshots)
+      ? body.snapshots
+      : Array.isArray(wsPayload.snapshots)
+      ? wsPayload.snapshots
+      : [];
+    let writtenSnapshotCount = 0;
+    for (const rawSnap of snapshotsList) {
+      if (!rawSnap || typeof rawSnap !== 'object') continue;
+      const rawSnapId = typeof rawSnap.id === 'string' && rawSnap.id.trim()
+        ? rawSnap.id.trim()
+        : `snap_imp_${Date.now()}_${writtenSnapshotCount}`;
+      const safeSnapId = sanitizeName(rawSnapId) || `snap_imp_${Date.now()}_${writtenSnapshotCount}`;
+      const destSnapPath = path.resolve(snapshotsDir, `${safeSnapId}.json`);
+      if (!destSnapPath.startsWith(snapshotsDir + path.sep)) continue;
+      const snapToSave = {
+        ...rawSnap,
+        id: safeSnapId,
+        workspaceId: finalId,
+        ...(rawSnap.diagrams && shouldRewriteImages && sourceWsId
+          ? { diagrams: rewriteWorkspaceImageUrls(rawSnap.diagrams, sourceWsId, finalId) }
+          : {}),
+      };
+      await fsp.writeFile(destSnapPath, JSON.stringify(snapToSave, null, 2), 'utf-8');
+      writtenSnapshotCount++;
+    }
+
+    // 5. Save workspace metadata so friendly display name persists across reloads
+    await writeWorkspaceMeta(wsDir, {
+      name: finalName,
+      activeDiagramFilename: activeFn,
+      basePath: getConfiguredRootDir(),
+    });
+
+    logDebug(
+      'success',
+      'STORAGE IMPORT',
+      `Imported workspace "${finalName}" as "${finalId}" (${Object.keys(writtenDiagrams).length} diagrams, ${writtenSnapshotCount} snapshots, ${writtenScriptCount} scripts, ${writtenImageCount} images)`
+    );
+
+    res.status(201).json({
+      success: true,
+      workspace: {
+        id: finalId,
+        name: finalName,
+        basePath: normalizeToWindowsPath(getConfiguredRootDir()),
+        activeDiagramFilename: activeFn,
+        diagrams: writtenDiagrams,
+        files: filesMeta,
+        snapshotCount: writtenSnapshotCount,
+        scriptCount: writtenScriptCount,
+        imageCount: writtenImageCount,
+      },
+    });
+  } catch (err: any) {
+    logDebug('error', 'STORAGE IMPORT', `Failed to import workspace bundle: ${err?.message || err}`, err?.stack);
+    res.status(500).json({ success: false, error: err?.message || 'Failed to import workspace bundle onto server disk' });
+  }
+});
+
+// 4c. Export an entire workspace bundle (diagrams + full snapshots + scripts + images)
+app.get('/api/workspaces/:workspaceId/export', async (req: Request, res: Response) => {
+  try {
+    const safeWs = sanitizeName(req.params.workspaceId);
+    const storageDir = path.resolve(getPhysicalStorageDir());
+    const wsDir = path.resolve(storageDir, safeWs);
+    if (!wsDir.startsWith(storageDir + path.sep) || !fs.existsSync(wsDir)) {
+      return res.status(404).json({ success: false, error: `Workspace "${safeWs}" not found on server disk.` });
+    }
+
+    const dataDir = path.join(wsDir, 'data');
+    const scriptsDir = path.join(wsDir, 'scripts');
+    const snapshotsDir = path.join(wsDir, 'snapshots');
+    const imagesDir = path.join(wsDir, 'images');
+
+    const meta = await readWorkspaceMeta(wsDir);
+    const diagrams: Record<string, any> = {};
+    if (fs.existsSync(dataDir)) {
+      const entries = await fsp.readdir(dataDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.json')) continue;
+        const filePath = path.resolve(dataDir, entry.name);
+        if (!filePath.startsWith(dataDir + path.sep)) continue;
+        try {
+          const content = await fsp.readFile(filePath, 'utf-8');
+          const parsedDoc = JSON.parse(content);
+          if (parsedDoc && Array.isArray(parsedDoc.pages)) {
+            const stats = await fsp.stat(filePath);
+            diagrams[entry.name] = {
+              filename: entry.name,
+              name: parsedDoc.name || entry.name.replace(/\.json$/i, ''),
+              lastModified: stats.mtime.toISOString(),
+              document: parsedDoc,
+            };
+          }
+        } catch {
+          // ignore unreadable json files
+        }
+      }
+    }
+
+    const scripts: Record<string, string> = {};
+    if (fs.existsSync(scriptsDir)) {
+      const entries = await fsp.readdir(scriptsDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.py')) continue;
+        const scriptPath = path.resolve(scriptsDir, entry.name);
+        if (!scriptPath.startsWith(scriptsDir + path.sep)) continue;
+        try {
+          scripts[entry.name] = await fsp.readFile(scriptPath, 'utf-8');
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const snapshots: any[] = [];
+    if (fs.existsSync(snapshotsDir)) {
+      const entries = await fsp.readdir(snapshotsDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.json')) continue;
+        const snapPath = path.resolve(snapshotsDir, entry.name);
+        if (!snapPath.startsWith(snapshotsDir + path.sep)) continue;
+        try {
+          const parsedSnap = JSON.parse(await fsp.readFile(snapPath, 'utf-8'));
+          if (parsedSnap && typeof parsedSnap.id === 'string') {
+            snapshots.push(parsedSnap);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      snapshots.sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
+    }
+
+    const imageFiles: Array<{ filename: string; mimeType: string; dataUrl: string }> = [];
+    const MAX_EXPORT_IMAGE_BYTES = 15 * 1024 * 1024;
+    if (fs.existsSync(imagesDir)) {
+      const entries = await fsp.readdir(imagesDir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isFile() || entry.name.startsWith('.')) continue;
+        const imgPath = path.resolve(imagesDir, entry.name);
+        if (!imgPath.startsWith(imagesDir + path.sep)) continue;
+        try {
+          const st = await fsp.stat(imgPath);
+          if (st.size > MAX_EXPORT_IMAGE_BYTES) continue;
+          const buf = await fsp.readFile(imgPath);
+          const mimeType = getMimeTypeFromFilename(entry.name);
+          imageFiles.push({
+            filename: entry.name,
+            mimeType,
+            dataUrl: `data:${mimeType};base64,${buf.toString('base64')}`,
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const displayName = (typeof meta.name === 'string' && meta.name.trim()) ? meta.name.trim() : safeWs;
+    const diagramKeys = Object.keys(diagrams);
+    const activeFn = meta.activeDiagramFilename && diagrams[meta.activeDiagramFilename]
+      ? meta.activeDiagramFilename
+      : diagrams['root.json']
+      ? 'root.json'
+      : diagramKeys[0] || 'root.json';
+
+    const bundle = {
+      bundleType: 'omnimind_workspace_bundle',
+      formatVersion: '1.1',
+      exportedAt: new Date().toISOString(),
+      workspaceName: displayName,
+      diagramCount: diagramKeys.length,
+      snapshotCount: snapshots.length,
+      scriptCount: Object.keys(scripts).length,
+      imageCount: imageFiles.length,
+      workspace: {
+        id: safeWs,
+        name: displayName,
+        basePath: normalizeToWindowsPath(getConfiguredRootDir()),
+        activeDiagramFilename: activeFn,
+        diagrams,
+        snapshots,
+        scripts,
+        imageFiles,
+      },
+    };
+
+    logDebug(
+      'success',
+      'STORAGE EXPORT',
+      `Exported workspace "${displayName}" (${safeWs}): ${diagramKeys.length} diagrams, ${snapshots.length} snapshots, ${Object.keys(scripts).length} scripts, ${imageFiles.length} images`
+    );
+    res.json(bundle);
+  } catch (err: any) {
+    logDebug('error', 'STORAGE EXPORT', `Failed to export workspace "${req.params.workspaceId}": ${err?.message || err}`, err?.stack);
+    res.status(500).json({ success: false, error: err?.message || 'Failed to export workspace bundle' });
   }
 });
 
