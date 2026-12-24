@@ -4360,7 +4360,9 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
               <div className="flex items-center justify-between gap-1.5 px-2 py-1 mb-2 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] animate-in fade-in duration-100">
                 <div className="flex items-center gap-1.5 min-w-0 truncate">
                   <Volume2 className="w-3 h-3 text-emerald-400 animate-bounce shrink-0" />
-                  <span className="font-medium truncate">Reading description aloud...</span>
+                  <span className="font-medium truncate">
+                    {speechState.isLoading ? 'Preparing voice...' : 'Reading description aloud...'}
+                  </span>
                 </div>
                 <button
                   type="button"

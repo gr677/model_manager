@@ -51,8 +51,14 @@ import { WorkspacePrintModal } from './components/modals/WorkspacePrintModal';
 import { ImageLightboxModal } from './components/modals/ImageLightboxModal';
 import { NodeImageAttachment } from './types/diagram';
 import { workspaceService } from './services/workspaceService';
-import { CheckCircle, AlertTriangle, X, Info, Volume2, Square } from 'lucide-react';
-import { speechManager, stopSpeaking, ActiveSpeechState } from './utils/textToSpeech';
+import { CheckCircle, AlertTriangle, X, Info, Volume2, Square, Loader2 } from 'lucide-react';
+import {
+  speechManager,
+  stopSpeaking,
+  ActiveSpeechState,
+  TTS_VOICES,
+  TtsVoiceName,
+} from './utils/textToSpeech';
 import { THEMES } from './utils/themeConfig';
 import { AggregationsPanel } from './components/aggregations/AggregationsPanel';
 import { collectAggregationsFromPageAndChildren, AggregatedItem, AggregationDataType } from './utils/descriptionAggregation';
@@ -3166,12 +3172,38 @@ export default function App() {
       )}
       {/* Floating Audio Controller when description is being read aloud */}
       {speechState.isSpeaking && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2 rounded-full shadow-2xl border backdrop-blur-md bg-slate-900/95 border-emerald-500/40 text-slate-100 text-xs animate-in fade-in slide-in-from-bottom-3 duration-150">
-          <Volume2 className="w-4 h-4 text-emerald-400 animate-pulse shrink-0" />
-          <div className="flex items-center gap-1.5 max-w-xs md:max-w-md truncate">
-            <span className="text-slate-400">Reading aloud:</span>
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2 rounded-full shadow-2xl border backdrop-blur-md bg-slate-900/95 border-emerald-500/40 text-slate-100 text-xs animate-in fade-in slide-in-from-bottom-3 duration-150">
+          {speechState.isLoading ? (
+            <Loader2 className="w-4 h-4 text-emerald-400 animate-spin shrink-0" />
+          ) : (
+            <Volume2 className="w-4 h-4 text-emerald-400 animate-pulse shrink-0" />
+          )}
+          <div className="flex items-center gap-1.5 max-w-[200px] md:max-w-sm truncate">
+            <span className="text-slate-400">
+              {speechState.isLoading ? 'Preparing voice:' : 'Reading aloud:'}
+            </span>
             <span className="font-semibold text-emerald-300 truncate">{speechState.label || 'Node Description'}</span>
           </div>
+          <select
+            value={speechState.voice || 'Kore'}
+            onChange={e => speechManager.setVoice(e.target.value as TtsVoiceName)}
+            className="bg-slate-800 border border-slate-700 hover:border-emerald-500/50 rounded-full px-2 py-0.5 text-[11px] text-slate-200 focus:outline-none cursor-pointer"
+            title="Select reading voice"
+          >
+            {TTS_VOICES.map(v => (
+              <option key={v.id} value={v.id}>
+                {v.label} ({v.description})
+              </option>
+            ))}
+          </select>
+          {speechState.source === 'browser' && (
+            <span
+              className="text-[10px] text-amber-300/90 hidden sm:inline shrink-0"
+              title={speechState.fallbackMessage || 'Using browser fallback voice'}
+            >
+              Browser voice
+            </span>
+          )}
           <button
             type="button"
             onClick={() => stopSpeaking()}

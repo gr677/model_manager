@@ -5707,6 +5707,129 @@ app.delete('/api/workspaces/:workspaceId/snapshots/:snapshotId', async (req: Req
   }
 });
 
+// Dedicated v1beta Gemini client for Text-to-Speech (gemini-3.8-flash-lite-tts requires v1beta)
+const audioAi = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
+const ALLOWED_TTS_VOICES = new Set(['Kore', 'Zephyr', 'Puck', 'Charon', 'Fenrir']);
+const ttsAudioCache = new Map<string, { audioBase64: string; mimeType: string; voice: string }>();
+const TTS_CACHE_MAX_ENTRIES = 24;
+
+// Natural Text-to-Speech endpoint for reading popup descriptions aloud
+app.post('/api/tts', async (req: Request, res: Response) => {
+  try {
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!rawText) {
+      return res.status(400).json({ error: 'Text is required for speech synthesis.' });
+    }
+
+    const safeText = rawText.length > 4000 ? `${rawText.slice(0, 4000).trim()}...` : rawText;
+    const requestedVoice = typeof req.body?.voice === 'string' ? req.body.voice.trim() : '';
+    const safeVoice = ALLOWED_TTS_VOICES.has(requestedVoice) ? requestedVoice : 'Kore';
+
+    const cacheKey = `${safeVoice}::${safeText}`;
+    const cached = ttsAudioCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU ordering
+      ttsAudioCache.delete(cacheKey);
+      ttsAudioCache.set(cacheKey, cached);
+      return res.json({ ...cached, cached: true });
+    }
+
+    let apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      try {
+        const envPath = path.join(process.cwd(), '.env');
+        if (fs.existsSync(envPath)) {
+          const envContent = fs.readFileSync(envPath, 'utf-8');
+          const match = envContent.match(/GEMINI_API_KEY\s*=\s*([^\r\n]+)/);
+          if (match && match[1]) {
+            apiKey = match[1].trim().replace(/^["']|["']$/g, '').trim();
+          }
+        }
+      } catch {
+        // ignore .env read errors
+      }
+    }
+
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'GEMINI_API_KEY is not configured. Check Settings > Secrets to enable the natural voice.',
+      });
+    }
+
+    const client =
+      process.env.GEMINI_API_KEY?.trim() === apiKey
+        ? audioAi
+        : new GoogleGenAI({
+            apiKey,
+            apiVersion: 'v1beta',
+            httpOptions: {
+              headers: {
+                'User-Agent': 'aistudio-build',
+              },
+            },
+          });
+
+    const interaction = await client.interactions.create({
+      model: 'gemini-3.8-flash-lite-tts',
+      input: [
+        {
+          type: 'text',
+          text: safeText,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              style: 'Warm, natural, clear, conversational narrator reading documentation aloud',
+            },
+          ],
+        },
+      ],
+      response_format: { type: 'audio' },
+      generation_config: {
+        speech_config: [
+          {
+            voice: safeVoice,
+          },
+        ],
+      },
+      store: false,
+    });
+
+    const audio = interaction.output_audio;
+    if (!audio?.data) {
+      return res.status(502).json({ error: 'No audio data returned by speech service.' });
+    }
+
+    const payload = {
+      audioBase64: audio.data,
+      mimeType: audio.mime_type || 'audio/wav',
+      voice: safeVoice,
+    };
+
+    if (ttsAudioCache.size >= TTS_CACHE_MAX_ENTRIES) {
+      const oldestKey = ttsAudioCache.keys().next().value;
+      if (oldestKey) ttsAudioCache.delete(oldestKey);
+    }
+    ttsAudioCache.set(cacheKey, payload);
+
+    res.json({ ...payload, cached: false });
+  } catch (err: any) {
+    const status = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+    logDebug('warn', 'TTS', `Speech synthesis failed: ${err?.message || err}`);
+    res.status(status).json({
+      error: err?.message || 'Failed to synthesize natural speech.',
+    });
+  }
+});
+
 // Dev vs Production Vite Setup
 async function startServer() {
   initNodeSystemCertificates();
