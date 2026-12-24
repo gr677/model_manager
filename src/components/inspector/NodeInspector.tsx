@@ -102,6 +102,7 @@ import {
   VIBRANT_COLOR_PALETTES,
   PASTEL_COLOR_PALETTES,
   ColorPaletteItem,
+  toColorInputHex,
 } from '../../utils/colorUtils';
 import {
   NODE_ANCHOR_DEFINITIONS,
@@ -1145,7 +1146,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
               <input
                 type="color"
                 disabled={isReadOnly}
-                value={selectedEdge.color || (themeDef.isDark ? '#cbd5e1' : '#1e293b')}
+                value={toColorInputHex(selectedEdge.color, themeDef.isDark ? '#cbd5e1' : '#1e293b')}
                 onChange={e => onUpdateEdge?.({ ...selectedEdge, color: e.target.value })}
                 className="w-6 h-6 rounded cursor-pointer border border-slate-500/40 bg-transparent p-0"
                 title="Custom line color"
@@ -1459,7 +1460,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                 <input
                   type="color"
                   disabled={isReadOnly}
-                  value={selectedNodes[0].style?.fill?.startsWith('#') ? selectedNodes[0].style.fill : '#1e293b'}
+                  value={toColorInputHex(selectedNodes[0].style?.fill, '#1e293b')}
                   onChange={e => {
                     const newFill = e.target.value;
                     batchUpdateSelectedNodes(n => ({
@@ -1492,7 +1493,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                 <input
                   type="color"
                   disabled={isReadOnly}
-                  value={selectedNodes[0].style?.stroke?.startsWith('#') ? selectedNodes[0].style.stroke : '#0284c7'}
+                  value={toColorInputHex(selectedNodes[0].style?.stroke, '#0284c7')}
                   onChange={e => {
                     const newStroke = e.target.value;
                     batchUpdateSelectedNodes(n => ({
@@ -2676,11 +2677,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   <input
                     type="color"
                     disabled={isReadOnly}
-                    value={
-                      selectedNode.style?.fill?.startsWith('#')
-                        ? selectedNode.style.fill
-                        : '#1e293b'
-                    }
+                    value={toColorInputHex(selectedNode.style?.fill, '#1e293b')}
                     onChange={e => {
                       onUpdateNode({
                         ...selectedNode,
@@ -2717,11 +2714,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   <input
                     type="color"
                     disabled={isReadOnly}
-                    value={
-                      selectedNode.style?.stroke?.startsWith('#')
-                        ? selectedNode.style.stroke
-                        : '#3b82f6'
-                    }
+                    value={toColorInputHex(selectedNode.style?.stroke, '#3b82f6')}
                     onChange={e => {
                       onUpdateNode({
                         ...selectedNode,
@@ -3511,7 +3504,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   <input
                     type="color"
                     disabled={isReadOnly}
-                    value={selectedNode.data?.lifelineColor || selectedNode.style.stroke || '#6366f1'}
+                    value={toColorInputHex(selectedNode.data?.lifelineColor || selectedNode.style.stroke, '#6366f1')}
                     onChange={e =>
                       onUpdateNode({
                         ...selectedNode,

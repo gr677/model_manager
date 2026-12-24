@@ -2682,6 +2682,24 @@ Return a JSON object conforming to the schema with:
       const newGeneratedNodes: DiagramNode[] = [];
       const newGeneratedEdges: DiagramEdge[] = [];
       const defaultColors = ['#3b82f6', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4'];
+      const normalizeMindmapHex = (raw: unknown, fallback: string): string => {
+        if (typeof raw !== 'string') return fallback;
+        const m = raw.trim().match(/^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/);
+        if (m) return `#${m[1].toLowerCase()}`;
+        const m3 = raw.trim().match(/^#([0-9a-fA-F]{3})[0-9a-fA-F]?$/);
+        if (m3) {
+          const [r, g, bl] = m3[1].split('');
+          return `#${r}${r}${g}${g}${bl}${bl}`.toLowerCase();
+        }
+        return fallback;
+      };
+      const mindmapHexToRgba = (hex: string, alpha: number): string => {
+        const clean = hex.replace('#', '');
+        const r = parseInt(clean.slice(0, 2), 16);
+        const g = parseInt(clean.slice(2, 4), 16);
+        const bl = parseInt(clean.slice(4, 6), 16);
+        return `rgba(${r}, ${g}, ${bl}, ${alpha})`;
+      };
 
       newBranches.forEach((b: any, bIdx: number) => {
         const parent =
@@ -2693,7 +2711,8 @@ Return a JSON object conforming to the schema with:
         const parentY = parent?.y ?? avgY;
         const parentLevel = parent?.data?.level ?? 1;
 
-        const color = b.color || defaultColors[(existingNodes.length + bIdx) % defaultColors.length];
+        const fallbackColor = defaultColors[(existingNodes.length + bIdx) % defaultColors.length];
+        const color = normalizeMindmapHex(b.color, fallbackColor);
         const branchOffset = bIdx - (newBranches.length - 1) / 2;
         const outwardLean = parentX < avgX - 40 ? -45 : parentX > avgX + 40 ? 45 : 0;
 
@@ -2722,7 +2741,7 @@ Return a JSON object conforming to the schema with:
           width: 115,
           height: 55,
           style: {
-            fill: `${color}E6`,
+            fill: mindmapHexToRgba(color, 0.9),
             stroke: color,
             strokeWidth: 2,
             textColor: '#ffffff',
@@ -2803,7 +2822,7 @@ Return a JSON object conforming to the schema with:
               width: 115,
               height: 55,
               style: {
-                fill: `${color}B3`,
+                fill: mindmapHexToRgba(color, 0.7),
                 stroke: color,
                 strokeWidth: 1.5,
                 textColor: '#ffffff',
@@ -3012,6 +3031,24 @@ Return a JSON object conforming to the schema with:
     });
 
     const defaultColors = ['#3b82f6', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4'];
+    const normalizeMindmapHex = (raw: unknown, fallback: string): string => {
+      if (typeof raw !== 'string') return fallback;
+      const m = raw.trim().match(/^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/);
+      if (m) return `#${m[1].toLowerCase()}`;
+      const m3 = raw.trim().match(/^#([0-9a-fA-F]{3})[0-9a-fA-F]?$/);
+      if (m3) {
+        const [r, g, bl] = m3[1].split('');
+        return `#${r}${r}${g}${g}${bl}${bl}`.toLowerCase();
+      }
+      return fallback;
+    };
+    const mindmapHexToRgba = (hex: string, alpha: number): string => {
+      const clean = hex.replace('#', '');
+      const r = parseInt(clean.slice(0, 2), 16);
+      const g = parseInt(clean.slice(2, 4), 16);
+      const bl = parseInt(clean.slice(4, 6), 16);
+      return `rgba(${r}, ${g}, ${bl}, ${alpha})`;
+    };
     const totalBranches = branches.length;
     const placedBoxes: Array<{ x: number; y: number; w: number; h: number }> = [
       { x: coreX, y: coreY, w: coreWidth, h: coreHeight },
@@ -3058,7 +3095,7 @@ Return a JSON object conforming to the schema with:
         dy = totalBranches <= 4 ? 285 : 395;
       }
       const branchY = Math.round(coreY + dy);
-      const color = b.color || defaultColors[idx % defaultColors.length];
+      const color = normalizeMindmapHex(b.color, defaultColors[idx % defaultColors.length]);
       const branchId = `mm-branch-${idx}-${stamp}`;
 
       placedBoxes.push({ x: branchX, y: branchY, w: coreWidth, h: coreHeight });
@@ -3081,7 +3118,7 @@ Return a JSON object conforming to the schema with:
         width: coreWidth,
         height: coreHeight,
         style: {
-          fill: `${color}E6`,
+          fill: mindmapHexToRgba(color, 0.9),
           stroke: color,
           strokeWidth: 2,
           textColor: '#ffffff',
@@ -3210,7 +3247,7 @@ Return a JSON object conforming to the schema with:
           width: coreWidth,
           height: coreHeight,
           style: {
-            fill: `${color}B3`,
+            fill: mindmapHexToRgba(color, 0.7),
             stroke: color,
             strokeWidth: 1.5,
             textColor: '#ffffff',

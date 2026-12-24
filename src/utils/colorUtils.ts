@@ -7,16 +7,56 @@
  * Utility functions for color gradients and diagram palette presets.
  */
 
+// Normalize any CSS color (#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba()) to a valid 7-char #rrggbb hex for <input type="color">
+export function toColorInputHex(color: string | undefined, fallback: string = '#1e293b'): string {
+  if (!color || typeof color !== 'string') return fallback;
+  const trimmed = color.trim();
+
+  if (trimmed.startsWith('#')) {
+    const raw = trimmed.slice(1);
+    if (/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(raw)) {
+      return `#${raw.slice(0, 6).toLowerCase()}`;
+    }
+    if (/^[0-9a-fA-F]{3,4}$/.test(raw)) {
+      const r = raw[0];
+      const g = raw[1];
+      const b = raw[2];
+      return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+    }
+    return fallback;
+  }
+
+  const rgbaMatch = trimmed.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgbaMatch) {
+    const toHex = (n: string) =>
+      Math.max(0, Math.min(255, parseInt(n, 10) || 0))
+        .toString(16)
+        .padStart(2, '0');
+    return `#${toHex(rgbaMatch[1])}${toHex(rgbaMatch[2])}${toHex(rgbaMatch[3])}`;
+  }
+
+  return fallback;
+}
+
 // Helper to darken a hex color by a percentage (0 to 1)
 export function darkenHex(hex: string, amount: number = 0.28): string {
   let cleanHex = hex.replace('#', '').trim();
-  if (cleanHex.length === 3) {
+  let alpha: number | null = null;
+
+  if (cleanHex.length === 3 || cleanHex.length === 4) {
+    if (cleanHex.length === 4) {
+      alpha = parseInt(cleanHex[3] + cleanHex[3], 16) / 255;
+    }
     cleanHex = cleanHex
+      .slice(0, 3)
       .split('')
       .map(c => c + c)
       .join('');
+  } else if (cleanHex.length === 8) {
+    alpha = parseInt(cleanHex.slice(6, 8), 16) / 255;
+    cleanHex = cleanHex.slice(0, 6);
   }
-  if (cleanHex.length !== 6) return hex;
+  if (cleanHex.length !== 6 || !/^[0-9a-fA-F]{6}$/.test(cleanHex)) return hex;
 
   const num = parseInt(cleanHex, 16);
   let r = (num >> 16) & 255;
@@ -27,6 +67,9 @@ export function darkenHex(hex: string, amount: number = 0.28): string {
   g = Math.max(0, Math.min(255, Math.floor(g * (1 - amount))));
   b = Math.max(0, Math.min(255, Math.floor(b * (1 - amount))));
 
+  if (alpha !== null) {
+    return `rgba(${r}, ${g}, ${b}, ${Number(alpha.toFixed(2))})`;
+  }
   return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
 }
 
