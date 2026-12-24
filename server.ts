@@ -2078,7 +2078,7 @@ app.delete('/api/workspaces/:workspaceId/files/:filename', async (req: Request, 
     let safeFile = sanitizeName(req.params.filename);
     if (!safeFile.endsWith('.json')) safeFile += '.json';
 
-    if (safeFile === 'root.json') {
+    if (safeFile.toLowerCase() === 'root.json') {
       logDebug('warn', 'STORAGE DELETE', `Attempted to delete root.json in workspace "${safeWs}" - blocked`);
       return res.status(400).json({
         error: 'Cannot delete root.json: every workspace requires a root.json file in its data directory as its starting entrypoint.',
@@ -2086,11 +2086,16 @@ app.delete('/api/workspaces/:workspaceId/files/:filename', async (req: Request, 
     }
 
     const storageDir = getPhysicalStorageDir();
-    const filePath = path.join(storageDir, safeWs, 'data', safeFile);
+    const wsPath = path.join(storageDir, safeWs);
+    const filePath = path.join(wsPath, 'data', safeFile);
     logDebug('warn', 'STORAGE DELETE', `Deleting diagram file "${safeFile}" from workspace "${safeWs}" (path: ${filePath})`);
 
     if (fs.existsSync(filePath)) {
       await fsp.unlink(filePath);
+      const meta = await readWorkspaceMeta(wsPath);
+      if (meta.activeDiagramFilename && meta.activeDiagramFilename.toLowerCase() === safeFile.toLowerCase()) {
+        await writeWorkspaceMeta(wsPath, { ...meta, activeDiagramFilename: 'root.json' });
+      }
       logDebug('success', 'STORAGE DELETE', `Deleted ${safeFile} from disk`);
       return res.json({ success: true, message: `Deleted ${safeFile} from server disk` });
     }

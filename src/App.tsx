@@ -1989,7 +1989,7 @@ export default function App() {
   // Delete a child/non-root diagram file from the active workspace
   const handleDeleteDiagramFile = useCallback(
     async (filename: string) => {
-      if (userRole === 'viewer' || filename === 'root.json' || isSwitchingDiagramRef.current) return;
+      if (userRole === 'viewer' || filename.toLowerCase() === 'root.json' || isSwitchingDiagramRef.current) return;
       const wsId = activeWorkspaceIdRef.current || workspaceService.getActiveWorkspace().id;
       const currentFilename = activeDiagramFilenameRef.current || 'root.json';
 
@@ -2073,6 +2073,10 @@ export default function App() {
         '#f43f5e',
         `Deleted diagram file "${filename}"`
       );
+      setImageNotice({
+        type: 'success',
+        message: `Deleted diagram "${filename}" from "${updatedWs.name}".`,
+      });
     },
     [userRole, persistDocument]
   );
@@ -2704,6 +2708,8 @@ export default function App() {
         isOpen={isWorkspaceModalOpen}
         onClose={() => setIsWorkspaceModalOpen(false)}
         onLoadDiagram={handleLoadWorkspaceDiagram}
+        onDeleteDiagramFile={handleDeleteDiagramFile}
+        userRole={userRole}
         theme={settings.theme}
         onShowNotice={setImageNotice}
         activeDocument={document}

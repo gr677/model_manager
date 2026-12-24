@@ -1078,28 +1078,40 @@ class WorkspaceService {
 
   public deleteDiagram(filename: string): boolean {
     const ws = this.getActiveWorkspace();
-    if (filename === 'root.json') {
+    if (!filename || filename.toLowerCase() === 'root.json') {
       console.warn('Cannot delete root.json: every workspace requires root.json as its starting entrypoint.');
       return false;
     }
 
     const keys = Object.keys(ws.diagrams);
+    const targetKey = keys.find(k => k.toLowerCase() === filename.toLowerCase());
+    if (!targetKey) {
+      return false;
+    }
     if (keys.length <= 1) {
       console.warn('Cannot delete the last diagram in this workspace. Create another diagram first.');
       return false;
     }
-    delete ws.diagrams[filename];
-    if (ws.activeDiagramFilename === filename) {
-      ws.activeDiagramFilename = ws.diagrams['root.json'] ? 'root.json' : Object.keys(ws.diagrams)[0];
+    delete ws.diagrams[targetKey];
+    if (ws.activeDiagramFilename.toLowerCase() === targetKey.toLowerCase()) {
+      const rootKey = Object.keys(ws.diagrams).find(k => k.toLowerCase() === 'root.json');
+      ws.activeDiagramFilename = rootKey || Object.keys(ws.diagrams)[0];
     }
     this.saveStore();
 
     // Delete on server disk
-    fetch(`/api/workspaces/${ws.id}/files/${filename}`, {
-      method: 'DELETE',
-    }).catch(err => {
-      console.warn('[WorkspaceService] Failed to delete file on server:', err);
-    });
+    fetch(
+      `/api/workspaces/${encodeURIComponent(ws.id)}/files/${encodeURIComponent(targetKey)}`,
+      { method: 'DELETE' }
+    )
+      .then(resp => {
+        if (!resp.ok && resp.status !== 404) {
+          console.warn(`[WorkspaceService] Server returned HTTP ${resp.status} deleting "${targetKey}"`);
+        }
+      })
+      .catch(err => {
+        console.warn('[WorkspaceService] Failed to delete file on server:', err);
+      });
 
     return true;
   }

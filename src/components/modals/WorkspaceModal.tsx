@@ -22,13 +22,15 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { workspaceService, Workspace } from '../../services/workspaceService';
-import { DiagramDocument, AppTheme, DiagramType } from '../../types/diagram';
+import { DiagramDocument, AppTheme, DiagramType, UserRole } from '../../types/diagram';
 import { THEMES } from '../../utils/themeConfig';
 
 interface WorkspaceModalProps {
   isOpen: boolean;
   onClose: () => void;
   onLoadDiagram: (doc: DiagramDocument, filename?: string, workspaceId?: string) => void;
+  onDeleteDiagramFile?: (filename: string) => Promise<void> | void;
+  userRole?: UserRole;
   theme?: AppTheme;
   onShowNotice?: (notice: { type: 'success' | 'error' | 'info'; message: string }) => void;
   activeDocument?: DiagramDocument;
@@ -39,6 +41,8 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   isOpen,
   onClose,
   onLoadDiagram,
+  onDeleteDiagramFile,
+  userRole = 'editor',
   theme = 'dark',
   onShowNotice,
   activeDocument,
@@ -60,6 +64,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   const [importSuccess, setImportSuccess] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [createDiagramError, setCreateDiagramError] = useState<string | null>(null);
+  const [confirmDeleteDiagramFilename, setConfirmDeleteDiagramFilename] = useState<string | null>(null);
 
   const workspaceFileInputRef = useRef<HTMLInputElement>(null);
   const diagramFileInputRef = useRef<HTMLInputElement>(null);
@@ -84,6 +89,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 
   useEffect(() => {
     if (isOpen) {
+      setConfirmDeleteDiagramFilename(null);
       workspaceService.fetchServerWorkspaces().then(() => {
         setStore({ ...workspaceService.getStore() });
         setActiveWs({ ...workspaceService.getActiveWorkspace() });
@@ -102,6 +108,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   };
 
   const handleSwitchWorkspace = async (wsId: string) => {
+    setConfirmDeleteDiagramFilename(null);
     const switched = workspaceService.setActiveWorkspace(wsId);
     setActiveWs(switched);
     try {
@@ -161,6 +168,30 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     setNewDiagramName('');
     setNewDiagramType('generic');
     setIsCreatingDiagram(false);
+  };
+
+  const handleConfirmDeleteDiagram = async (filename: string) => {
+    setImportError(null);
+    setImportSuccess(null);
+    try {
+      if (onDeleteDiagramFile) {
+        await onDeleteDiagramFile(filename);
+      } else {
+        const deleted = workspaceService.deleteDiagram(filename);
+        if (!deleted) {
+          setImportError(`Could not delete diagram "${filename}".`);
+          setConfirmDeleteDiagramFilename(null);
+          return;
+        }
+      }
+      setConfirmDeleteDiagramFilename(null);
+      setStore({ ...workspaceService.getStore() });
+      setActiveWs({ ...workspaceService.getActiveWorkspace() });
+      setImportSuccess(`Deleted diagram "${filename}" from workspace "${activeWs.name}".`);
+    } catch (err: any) {
+      setImportError(err?.message || `Failed to delete diagram "${filename}".`);
+      setConfirmDeleteDiagramFilename(null);
+    }
   };
 
   const handleExportWorkspace = async (wsId?: string) => {
@@ -907,7 +938,10 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
             <div className="flex-1 overflow-y-auto space-y-2 mt-3 pr-1">
               {Object.values(activeWs.diagrams).map(diag => {
                 const isCurrent = diag.filename === activeWs.activeDiagramFilename;
-                const isRoot = diag.filename === 'root.json';
+                const isRoot = diag.filename.toLowerCase() === 'root.json';
+                const totalDiagrams = Object.keys(activeWs.diagrams).length;
+                const canDelete = !isRoot && totalDiagrams > 1 && userRole !== 'viewer';
+                const isConfirmingDelete = confirmDeleteDiagramFilename === diag.filename;
                 const pageCount = diag.document?.pages?.length || 1;
                 const nodeCount =
                   diag.document?.pages?.reduce((acc, p) => acc + (p.nodes?.length || 0), 0) || 0;
@@ -915,7 +949,11 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 return (
                   <div
                     key={diag.filename}
-                    onClick={() => handleSwitchDiagram(diag.filename)}
+                    onClick={() => {
+                      if (!isConfirmingDelete) {
+                        void handleSwitchDiagram(diag.filename);
+                      }
+                    }}
                     className={`p-3 rounded-xl border flex items-center justify-between transition-all cursor-pointer ${
                       isCurrent
                         ? isDark
@@ -982,34 +1020,69 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={e => {
-                          e.stopPropagation();
-                          workspaceService.downloadDiagramJson(diag.filename);
-                        }}
-                        className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                          isDark
-                            ? 'hover:bg-slate-800 text-slate-400 hover:text-sky-300'
-                            : 'hover:bg-slate-200 text-slate-500 hover:text-sky-600'
-                        }`}
-                        title={`Download ${diag.filename} to local computer`}
-                      >
-                        <Download className="w-4 h-4" />
-                      </button>
-                      {!isRoot && Object.keys(activeWs.diagrams).length > 1 && (
-                        <button
-                          onClick={e => {
-                            e.stopPropagation();
-                            if (confirm(`Delete diagram "${diag.filename}" from ${activeWs.name}?`)) {
-                              workspaceService.deleteDiagram(diag.filename);
-                            }
-                          }}
-                          className="p-1.5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-500 rounded-lg transition-colors cursor-pointer"
-                          title="Delete diagram"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                    <div className="flex items-center gap-2 shrink-0" onClick={e => e.stopPropagation()}>
+                      {isConfirmingDelete ? (
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-rose-500">Delete?</span>
+                          <button
+                            type="button"
+                            onClick={() => void handleConfirmDeleteDiagram(diag.filename)}
+                            className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer shadow-xs"
+                            title={`Confirm deleting "${diag.filename}"`}
+                          >
+                            Yes
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteDiagramFilename(null)}
+                            className={`px-2 py-1 rounded text-[11px] cursor-pointer ${
+                              isDark
+                                ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                                : 'bg-slate-200 hover:bg-slate-300 text-slate-700'
+                            }`}
+                            title="Cancel deletion"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => workspaceService.downloadDiagramJson(diag.filename)}
+                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                              isDark
+                                ? 'hover:bg-slate-800 text-slate-400 hover:text-sky-300'
+                                : 'hover:bg-slate-200 text-slate-500 hover:text-sky-600'
+                            }`}
+                            title={`Download ${diag.filename} to local computer`}
+                          >
+                            <Download className="w-4 h-4" />
+                          </button>
+                          {!isRoot && (
+                            <button
+                              type="button"
+                              disabled={!canDelete}
+                              onClick={() => {
+                                if (canDelete) setConfirmDeleteDiagramFilename(diag.filename);
+                              }}
+                              className={`p-1.5 rounded-lg transition-colors ${
+                                canDelete
+                                  ? 'hover:bg-rose-500/20 text-slate-400 hover:text-rose-500 cursor-pointer'
+                                  : 'opacity-35 text-slate-500 cursor-not-allowed'
+                              }`}
+                              title={
+                                userRole === 'viewer'
+                                  ? 'Viewers cannot delete diagrams'
+                                  : totalDiagrams <= 1
+                                  ? 'Cannot delete the only diagram in this workspace'
+                                  : `Delete diagram "${diag.filename}"`
+                              }
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>

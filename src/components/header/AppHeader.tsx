@@ -227,6 +227,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
       setConfirmDeleteDiagramFilename(null);
       return;
     }
+    void workspaceService.fetchServerWorkspaces();
     const handleClickOutside = (e: MouseEvent) => {
       if (diagramDropdownRef.current && !diagramDropdownRef.current.contains(e.target as Node)) {
         setIsDiagramDropdownOpen(false);
@@ -353,7 +354,7 @@ export const AppHeader: React.FC<AppHeaderProps> = ({
                 <div className="max-h-60 overflow-y-auto space-y-0.5">
                   {diagramList.map(diag => {
                     const isActive = diag.filename === (activeDiagramFilename || 'root.json');
-                    const isRoot = diag.filename === 'root.json';
+                    const isRoot = diag.filename.toLowerCase() === 'root.json';
                     const isConfirming = confirmDeleteDiagramFilename === diag.filename;
                     const canDeleteDiagram = !isRoot && diagramList.length > 1 && userRole !== 'viewer' && Boolean(onDeleteDiagramFile);
                     const firstPage = diag.document?.pages?.[0];
