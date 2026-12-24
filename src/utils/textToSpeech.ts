@@ -354,14 +354,17 @@ class SpeechManager {
     }
 
     if (this.activeAudio) {
+      const oldAudio = this.activeAudio;
+      this.activeAudio = null;
       try {
-        this.activeAudio.pause();
-        this.activeAudio.src = '';
-        this.activeAudio.load();
+        oldAudio.onended = null;
+        oldAudio.onerror = null;
+        oldAudio.pause();
+        oldAudio.removeAttribute('src');
+        oldAudio.load();
       } catch {
         // ignore
       }
-      this.activeAudio = null;
     }
 
     this.chunks = [];
@@ -532,29 +535,58 @@ class SpeechManager {
     cleanText: string,
     params: { nodeId?: string; label?: string; text: string }
   ): void {
+    let completed = false;
+    let fallbackTriggered = false;
+
+    const triggerFallbackOnce = (reason: string) => {
+      if (completed || fallbackTriggered || this.isExplicitlyStopped || mySeq !== this.requestSeq) {
+        return;
+      }
+      fallbackTriggered = true;
+      if (this.activeAudio) {
+        const oldAudio = this.activeAudio;
+        this.activeAudio = null;
+        try {
+          oldAudio.onended = null;
+          oldAudio.onerror = null;
+          oldAudio.pause();
+          oldAudio.removeAttribute('src');
+        } catch {
+          // ignore
+        }
+      }
+      this.startBrowserFallback(cleanText, params, mySeq, reason);
+    };
+
     try {
       const audio = new Audio(blobUrl);
       this.activeAudio = audio;
 
       audio.onended = () => {
-        if (this.isExplicitlyStopped || mySeq !== this.requestSeq) return;
+        if (completed || this.isExplicitlyStopped || mySeq !== this.requestSeq) return;
+        completed = true;
         this.finish();
       };
 
       audio.onerror = () => {
-        if (this.isExplicitlyStopped || mySeq !== this.requestSeq) return;
+        // Ignore empty-src cleanup errors triggered by stop()/finish()
+        if (completed || !audio.getAttribute('src') || this.isExplicitlyStopped || mySeq !== this.requestSeq) {
+          return;
+        }
         console.warn('[TextToSpeech] HTMLAudio playback failed, falling back to browser voice');
-        this.startBrowserFallback(cleanText, params, mySeq, 'Audio playback error; using browser voice.');
+        triggerFallbackOnce('Audio playback error; using browser voice.');
       };
 
       void audio.play().catch(err => {
-        if (this.isExplicitlyStopped || mySeq !== this.requestSeq) return;
+        if (completed || err?.name === 'AbortError' || this.isExplicitlyStopped || mySeq !== this.requestSeq) {
+          return;
+        }
         console.warn('[TextToSpeech] Audio play rejected, falling back to browser voice:', err);
-        this.startBrowserFallback(cleanText, params, mySeq, 'Autoplay blocked; using browser voice.');
+        triggerFallbackOnce('Autoplay blocked; using browser voice.');
       });
     } catch (err) {
       console.warn('[TextToSpeech] Failed to create audio element:', err);
-      this.startBrowserFallback(cleanText, params, mySeq, 'Audio error; using browser voice.');
+      triggerFallbackOnce('Audio error; using browser voice.');
     }
   }
 
@@ -729,16 +761,22 @@ class SpeechManager {
   }
 
   private finish(): void {
+    this.isExplicitlyStopped = true;
+    this.requestSeq++;
     this.stopHeartbeat();
     this.keepAliveAudio.stop();
     if (this.activeAudio) {
+      const oldAudio = this.activeAudio;
+      this.activeAudio = null;
       try {
-        this.activeAudio.pause();
-        this.activeAudio.src = '';
+        oldAudio.onended = null;
+        oldAudio.onerror = null;
+        oldAudio.pause();
+        oldAudio.removeAttribute('src');
+        oldAudio.load();
       } catch {
         // ignore
       }
-      this.activeAudio = null;
     }
     if (typeof window !== 'undefined') {
       window.__aisSpeechUtterance = null;
