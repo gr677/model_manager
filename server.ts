@@ -2582,6 +2582,53 @@ interface PersistedExampleFile {
   attachToTitle: string;
 }
 
+function unescapeDoubleEscapedWhitespace(raw: string): string {
+  const realNewlines = (raw.match(/\n/g) || []).length;
+  const literalNewlines = (raw.match(/\\r\\n|\\n/g) || []).length;
+  // Only unescape when the file is collapsed onto a single line (<= 1 real newline)
+  if (literalNewlines === 0 || realNewlines > 1) {
+    return raw;
+  }
+
+  let out = raw.replace(
+    /\\\\r\\\\n|\\\\n|\\\\r|\\\\t|\\r\\n|\\n|\\r|\\t/g,
+    match => {
+      if (match === '\\\\r\\\\n') return '\\r\\n';
+      if (match === '\\\\n') return '\\n';
+      if (match === '\\\\r') return '\\r';
+      if (match === '\\\\t') return '\\t';
+      if (match === '\\r\\n' || match === '\\n' || match === '\\r') return '\n';
+      if (match === '\\t') return '\t';
+      return match;
+    }
+  );
+
+  // If quotes were also double-escaped (every " preceded by \), restore plain quotes
+  if (!/(^|[^\\])"/.test(out) && /\\"/.test(out)) {
+    out = out.replace(/\\"/g, '"');
+  }
+
+  return out;
+}
+
+function normalizeGeneratedFileContent(entry: any): string {
+  let content = '';
+  if (Array.isArray(entry?.lines) && entry.lines.length > 0) {
+    content = entry.lines
+      .map((line: unknown) => String(line ?? '').replace(/\r/g, ''))
+      .join('\n');
+  } else if (typeof entry?.content === 'string') {
+    content = entry.content;
+  }
+
+  content = content.replace(/\r\n?/g, '\n');
+  content = unescapeDoubleEscapedWhitespace(content);
+  content = content.replace(/\r\n?/g, '\n');
+
+  if (!content.trim()) return '';
+  return content.endsWith('\n') ? content : `${content}\n`;
+}
+
 async function persistGeneratedExampleFiles(
   workspaceId: string,
   rawFiles: unknown
@@ -2592,9 +2639,9 @@ async function persistGeneratedExampleFiles(
 
   for (let i = 0; i < Math.min(rawFiles.length, MAX_EXAMPLE_FILES_PER_REQUEST); i++) {
     const entry = rawFiles[i] as any;
-    if (!entry || typeof entry.content !== 'string' || !entry.content.trim()) continue;
+    const content = normalizeGeneratedFileContent(entry);
+    if (!content) continue;
 
-    const content = entry.content.replace(/\r\n/g, '\n');
     const contentBuffer = Buffer.from(content, 'utf-8');
     if (contentBuffer.length > MAX_EXAMPLE_FILE_BYTES) {
       logDebug(
@@ -2891,7 +2938,7 @@ Return a JSON object conforming to the schema with:
   - filename: Simple filename with extension and no directories (e.g. "hello_world.cpp", "app.py").
   - language: Short language label (e.g. "cpp", "python", "javascript").
   - description: Brief 1-sentence summary of what the file demonstrates.
-  - content: The complete, working, well-commented source code file content.
+  - lines: Array of strings containing the complete, working, well-commented source code, with EXACTLY ONE line of code per array element. Preserve leading indentation spaces and use "" for blank lines. Never collapse multiple lines into one string.
   - attachToTitle: Exact title of the new branch or subbranch node that this file belongs to.
 If no example file is appropriate, return an empty exampleFiles array [].`
         : ''
@@ -2963,10 +3010,13 @@ If no example file is appropriate, return an empty exampleFiles array [].`
                           filename: { type: Type.STRING },
                           language: { type: Type.STRING },
                           description: { type: Type.STRING },
-                          content: { type: Type.STRING },
+                          lines: {
+                            type: Type.ARRAY,
+                            items: { type: Type.STRING },
+                          },
                           attachToTitle: { type: Type.STRING },
                         },
-                        required: ['filename', 'content'],
+                        required: ['filename', 'lines'],
                       },
                     },
                   }
@@ -3235,7 +3285,7 @@ Return a JSON object conforming to the schema with:
   - filename: Simple filename with extension and no directories (e.g. "hello_world.cpp", "main.py", "index.html").
   - language: Short language identifier (e.g. "cpp", "python", "javascript").
   - description: Brief 1-sentence summary of what the file demonstrates.
-  - content: The complete, working, well-commented source code content.
+  - lines: Array of strings containing the complete, working, well-commented source code, with EXACTLY ONE line of code per array element. Preserve leading indentation spaces and use "" for blank lines. Never collapse multiple lines into one string.
   - attachToTitle: Exact title of the central topic, branch, or subbranch node that describes or links to this file.
 If the topic is purely conceptual and does not call for sample files, return an empty exampleFiles array [].`
         : ''
@@ -3320,10 +3370,13 @@ If the topic is purely conceptual and does not call for sample files, return an 
                         filename: { type: Type.STRING },
                         language: { type: Type.STRING },
                         description: { type: Type.STRING },
-                        content: { type: Type.STRING },
+                        lines: {
+                          type: Type.ARRAY,
+                          items: { type: Type.STRING },
+                        },
                         attachToTitle: { type: Type.STRING },
                       },
-                      required: ['filename', 'content'],
+                      required: ['filename', 'lines'],
                     },
                   },
                 }
