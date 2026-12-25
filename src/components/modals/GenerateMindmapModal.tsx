@@ -4,9 +4,10 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { Sparkles, Brain, X, Loader2, AlertCircle, Lightbulb, GitBranch, PlusCircle, RefreshCw } from 'lucide-react';
+import { Sparkles, Brain, X, Loader2, AlertCircle, Lightbulb, GitBranch, PlusCircle, RefreshCw, FileCode2 } from 'lucide-react';
 import { DiagramNode, DiagramEdge, AppTheme } from '../../types/diagram';
 import { THEMES } from '../../utils/themeConfig';
+import { GeneratedExampleFile } from '../../utils/exampleFiles';
 
 interface GenerateMindmapModalProps {
   isOpen: boolean;
@@ -17,9 +18,11 @@ interface GenerateMindmapModalProps {
     nodes: DiagramNode[],
     edges: DiagramEdge[],
     isExtended?: boolean,
-    addedNodeIds?: string[]
+    addedNodeIds?: string[],
+    createdFiles?: GeneratedExampleFile[]
   ) => void;
   currentPageName?: string;
+  workspaceId?: string;
   theme?: AppTheme;
   existingNodes?: DiagramNode[];
   existingEdges?: DiagramEdge[];
@@ -30,6 +33,7 @@ export const GenerateMindmapModal: React.FC<GenerateMindmapModalProps> = ({
   onClose,
   onMindmapGenerated,
   currentPageName,
+  workspaceId = 'workspace1',
   theme = 'dark',
   existingNodes = [],
   existingEdges = [],
@@ -37,6 +41,7 @@ export const GenerateMindmapModal: React.FC<GenerateMindmapModalProps> = ({
   const hasExistingNodes = existingNodes.length > 0;
   const [mode, setMode] = useState<'extend' | 'new'>(hasExistingNodes ? 'extend' : 'new');
   const [topic, setTopic] = useState('');
+  const [includeExampleFiles, setIncludeExampleFiles] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -54,17 +59,17 @@ export const GenerateMindmapModal: React.FC<GenerateMindmapModalProps> = ({
   if (!isOpen) return null;
 
   const freshQuickTopics = [
+    'Hello World C++ program: explain #include <iostream>, main(), std::cout, compilation, and create a runnable hello_world.cpp file',
     'Enterprise Cloud & AI Strategy: model governance, zero-trust security, real-time collaboration, and hybrid cloud orchestration',
     'Microservices Architecture: API gateways, event bus, distributed caching, circuit breakers, and telemetry monitoring',
-    'E-Commerce Platform Scalability: product catalog, checkout funnel, payment processing, inventory sync, and global CDN',
     'Cybersecurity Zero Trust Framework: identity verification, micro-segmentation, continuous posture assessment, and audit logging',
   ];
 
   const extendQuickTopics = [
+    'Add a runnable code example file (e.g. hello_world.cpp or example.py) demonstrating the core concept and link it to the relevant node',
     'Add caching, Redis clustering, and cache invalidation policies connected to the central gateway with 10 sentences per node',
     'Add an automated CI/CD pipeline, staging validation, blue-green deployment, and canary rollouts connected to infrastructure',
     'Add security hardening, IAM roles, OAuth2 tokens, and vulnerability scanning with authoritative documentation URL links',
-    'Add observability, Prometheus metrics scraping, Grafana dashboards, and OpenTelemetry tracing connected to services',
   ];
 
   const activeQuickTopics = mode === 'extend' ? extendQuickTopics : freshQuickTopics;
@@ -96,6 +101,8 @@ export const GenerateMindmapModal: React.FC<GenerateMindmapModalProps> = ({
           existingNodes: isExtending ? existingNodes : undefined,
           existingEdges: isExtending ? existingEdges : undefined,
           currentTitle: currentPageName,
+          workspaceId,
+          includeExampleFiles,
         }),
       });
 
@@ -110,7 +117,8 @@ export const GenerateMindmapModal: React.FC<GenerateMindmapModalProps> = ({
         data.nodes || [],
         data.edges || [],
         Boolean(data.extended),
-        data.addedNodeIds || []
+        data.addedNodeIds || [],
+        Array.isArray(data.createdFiles) ? data.createdFiles : []
       );
       setTopic('');
       onClose();
@@ -277,6 +285,36 @@ export const GenerateMindmapModal: React.FC<GenerateMindmapModalProps> = ({
               }`}
               autoFocus
             />
+
+            <label
+              className={`mt-2.5 flex items-start gap-2.5 p-2.5 rounded-xl border text-xs cursor-pointer transition-colors ${
+                includeExampleFiles
+                  ? isDark
+                    ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                    : 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                  : isDark
+                  ? 'bg-slate-950/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                  : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={includeExampleFiles}
+                onChange={e => setIncludeExampleFiles(e.target.checked)}
+                disabled={isLoading}
+                className="mt-0.5 rounded border-slate-600 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <FileCode2 className={`w-3.5 h-3.5 shrink-0 ${includeExampleFiles ? 'text-emerald-400' : ''}`} />
+                  <span>Generate linked companion example files</span>
+                </div>
+                <p className={`text-[11px] leading-snug mt-0.5 ${isDark ? 'text-slate-400' : 'text-slate-600'}`}>
+                  When your prompt asks for code or examples (e.g. a Hello World C++ program), saves runnable files in{' '}
+                  <code className="font-mono">{workspaceId}/examples/</code> and links them directly from the mind map nodes.
+                </p>
+              </div>
+            </label>
           </div>
 
           {/* Quick Inspiration Topics */}

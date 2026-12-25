@@ -2499,11 +2499,249 @@ app.post('/api/workspaces/:workspaceId/scripts/evaluate-batch', async (req: Requ
   }
 });
 
+// ============================================================================
+// Workspace Companion Example Files (<workspace>/examples/)
+// ============================================================================
+const MAX_EXAMPLE_FILES_PER_REQUEST = 5;
+const MAX_EXAMPLE_FILE_BYTES = 50 * 1024; // 50 KB per generated text/code file
+
+function sanitizeExampleFilename(raw: unknown, fallbackIndex = 1): string {
+  const rawStr = typeof raw === 'string' ? raw.trim() : '';
+  const base = path.basename(rawStr.replace(/\\/g, '/'));
+  let cleaned = base.replace(/[^a-zA-Z0-9._-]/g, '_').replace(/^[._-]+/, '');
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    cleaned = `example_${fallbackIndex}.txt`;
+  }
+  const ext = path.extname(cleaned);
+  let stem = ext ? cleaned.slice(0, -ext.length) : cleaned;
+  let safeExt = ext.replace(/[^a-zA-Z0-9.]/g, '').toLowerCase();
+  if (!stem) stem = `example_${fallbackIndex}`;
+  if (!safeExt || safeExt === '.') safeExt = '.txt';
+  if (stem.length + safeExt.length > 80) {
+    stem = stem.slice(0, Math.max(1, 80 - safeExt.length));
+  }
+  return `${stem}${safeExt}`;
+}
+
+async function ensureWorkspaceExamplesDir(
+  workspaceId: string
+): Promise<{ safeWs: string; examplesDir: string }> {
+  const safeWs = sanitizeName(workspaceId) || 'workspace1';
+  let storageDir = getPhysicalStorageDir();
+  let examplesDir = path.join(storageDir, safeWs, 'examples');
+  try {
+    await fsp.mkdir(examplesDir, { recursive: true });
+  } catch (mkdirErr: any) {
+    if (storageDir !== FALLBACK_STORAGE_DIR) {
+      logDebug(
+        'warn',
+        'STORAGE EXAMPLE',
+        `Cannot create examples directory in "${storageDir}" (${mkdirErr.code || mkdirErr.message}). Falling back to "${FALLBACK_STORAGE_DIR}"`
+      );
+      effectiveStorageDir = FALLBACK_STORAGE_DIR;
+      storageDir = FALLBACK_STORAGE_DIR;
+      examplesDir = path.join(storageDir, safeWs, 'examples');
+      await fsp.mkdir(examplesDir, { recursive: true });
+    } else {
+      throw mkdirErr;
+    }
+  }
+  return { safeWs, examplesDir };
+}
+
+function getWorkspaceExamplesDirReadOnly(
+  workspaceId: string
+): { safeWs: string; examplesDir: string } {
+  const safeWs = sanitizeName(workspaceId) || 'workspace1';
+  const examplesDir = path.join(getPhysicalStorageDir(), safeWs, 'examples');
+  return { safeWs, examplesDir };
+}
+
+function resolveSafeExamplePath(
+  examplesDir: string,
+  rawFilename: string
+): { safeFilename: string; filePath: string } | null {
+  if (!rawFilename || typeof rawFilename !== 'string') return null;
+  if (rawFilename.includes('..') || rawFilename.includes('/') || rawFilename.includes('\\')) {
+    return null;
+  }
+  const safeFilename = sanitizeExampleFilename(rawFilename);
+  const root = path.resolve(examplesDir);
+  const resolved = path.resolve(root, safeFilename);
+  if (!resolved.startsWith(root + path.sep)) return null;
+  return { safeFilename, filePath: resolved };
+}
+
+interface PersistedExampleFile {
+  filename: string;
+  language: string;
+  description: string;
+  url: string;
+  downloadUrl: string;
+  sizeBytes: number;
+  attachToTitle: string;
+}
+
+async function persistGeneratedExampleFiles(
+  workspaceId: string,
+  rawFiles: unknown
+): Promise<PersistedExampleFile[]> {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) return [];
+  const { safeWs, examplesDir } = await ensureWorkspaceExamplesDir(workspaceId);
+  const saved: PersistedExampleFile[] = [];
+
+  for (let i = 0; i < Math.min(rawFiles.length, MAX_EXAMPLE_FILES_PER_REQUEST); i++) {
+    const entry = rawFiles[i] as any;
+    if (!entry || typeof entry.content !== 'string' || !entry.content.trim()) continue;
+
+    const content = entry.content.replace(/\r\n/g, '\n');
+    const contentBuffer = Buffer.from(content, 'utf-8');
+    if (contentBuffer.length > MAX_EXAMPLE_FILE_BYTES) {
+      logDebug(
+        'warn',
+        'STORAGE EXAMPLE',
+        `Skipping oversized generated file "${entry.filename}" (${contentBuffer.length} bytes > ${MAX_EXAMPLE_FILE_BYTES})`
+      );
+      continue;
+    }
+
+    const baseSafeName = sanitizeExampleFilename(entry.filename, i + 1);
+    const ext = path.extname(baseSafeName);
+    const stem = baseSafeName.slice(0, baseSafeName.length - ext.length);
+
+    let chosenName = baseSafeName;
+    let chosenPath = path.join(examplesDir, chosenName);
+
+    // Avoid silently overwriting a different existing file; reuse only if identical
+    for (let suffix = 2; suffix <= 99; suffix++) {
+      if (!fs.existsSync(chosenPath)) break;
+      try {
+        const existingContent = await fsp.readFile(chosenPath, 'utf-8');
+        if (existingContent.replace(/\r\n/g, '\n') === content) break;
+      } catch {
+        // Proceed to next suffix
+      }
+      chosenName = `${stem}_${suffix}${ext}`;
+      chosenPath = path.join(examplesDir, chosenName);
+    }
+
+    const resolvedCheck = resolveSafeExamplePath(examplesDir, chosenName);
+    if (!resolvedCheck) continue;
+
+    await fsp.writeFile(resolvedCheck.filePath, content, 'utf-8');
+
+    const encodedWs = encodeURIComponent(safeWs);
+    const encodedFile = encodeURIComponent(resolvedCheck.safeFilename);
+    const url = `/api/workspaces/${encodedWs}/examples/${encodedFile}`;
+
+    saved.push({
+      filename: resolvedCheck.safeFilename,
+      language: typeof entry.language === 'string' ? entry.language.trim().slice(0, 24) : '',
+      description: typeof entry.description === 'string' ? entry.description.trim().slice(0, 300) : '',
+      url,
+      downloadUrl: `${url}?download=1`,
+      sizeBytes: contentBuffer.length,
+      attachToTitle: typeof entry.attachToTitle === 'string' ? entry.attachToTitle.trim() : '',
+    });
+
+    logDebug(
+      'success',
+      'STORAGE EXAMPLE',
+      `Saved example file "${resolvedCheck.safeFilename}" (${contentBuffer.length} bytes) in ${safeWs}/examples/`
+    );
+  }
+
+  return saved;
+}
+
+// 8c. List companion example files in <workspace>/examples/
+app.get('/api/workspaces/:workspaceId/examples', async (req: Request, res: Response) => {
+  try {
+    const { safeWs, examplesDir } = getWorkspaceExamplesDirReadOnly(req.params.workspaceId);
+    if (!fs.existsSync(examplesDir)) {
+      return res.json({ success: true, workspaceId: safeWs, files: [] });
+    }
+    const entries = await fsp.readdir(examplesDir, { withFileTypes: true });
+    const files = [];
+    for (const entry of entries) {
+      if (!entry.isFile() || entry.name.startsWith('.')) continue;
+      const target = resolveSafeExamplePath(examplesDir, entry.name);
+      if (!target) continue;
+      const stat = await fsp.stat(target.filePath);
+      const url = `/api/workspaces/${encodeURIComponent(safeWs)}/examples/${encodeURIComponent(entry.name)}`;
+      files.push({
+        filename: entry.name,
+        sizeBytes: stat.size,
+        lastModified: stat.mtime.toISOString(),
+        url,
+        downloadUrl: `${url}?download=1`,
+      });
+    }
+    files.sort((a, b) => a.filename.localeCompare(b.filename));
+    return res.json({ success: true, workspaceId: safeWs, files });
+  } catch (err: any) {
+    logDebug('error', 'STORAGE EXAMPLE', `Failed to list example files: ${err.message}`, err.stack);
+    return res.status(500).json({ success: false, error: 'Failed to list example files' });
+  }
+});
+
+// 8d. Read or download a companion example file (always non-executable text/plain + nosniff)
+app.get('/api/workspaces/:workspaceId/examples/:filename', async (req: Request, res: Response) => {
+  try {
+    const { examplesDir } = getWorkspaceExamplesDirReadOnly(req.params.workspaceId);
+    const target = resolveSafeExamplePath(examplesDir, req.params.filename);
+    if (!target || !fs.existsSync(target.filePath)) {
+      return res.status(404).json({ success: false, error: 'Example file not found' });
+    }
+    const isDownload = req.query.download === '1' || req.query.download === 'true';
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    if (isDownload) {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', `attachment; filename="${target.safeFilename}"`);
+    } else {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    }
+    const content = await fsp.readFile(target.filePath, 'utf-8');
+    return res.send(content);
+  } catch (err: any) {
+    logDebug('error', 'STORAGE EXAMPLE', `Failed to read example file: ${err.message}`, err.stack);
+    return res.status(500).json({ success: false, error: 'Failed to read example file' });
+  }
+});
+
+// 8e. Delete a companion example file from <workspace>/examples/
+app.delete('/api/workspaces/:workspaceId/examples/:filename', async (req: Request, res: Response) => {
+  try {
+    const { examplesDir } = getWorkspaceExamplesDirReadOnly(req.params.workspaceId);
+    const target = resolveSafeExamplePath(examplesDir, req.params.filename);
+    if (!target || !fs.existsSync(target.filePath)) {
+      return res.status(404).json({ success: false, error: 'Example file not found' });
+    }
+    await fsp.unlink(target.filePath);
+    logDebug('info', 'STORAGE EXAMPLE', `Deleted example file "${target.safeFilename}"`);
+    return res.json({ success: true, filename: target.safeFilename });
+  } catch (err: any) {
+    logDebug('error', 'STORAGE EXAMPLE', `Failed to delete example file: ${err.message}`, err.stack);
+    return res.status(500).json({ success: false, error: 'Failed to delete example file' });
+  }
+});
+
 // 9. AI Mind Map Generator using Gemini API (Change 1)
 app.post('/api/ai/generate-mindmap', async (req: Request, res: Response) => {
   const startTime = Date.now();
   try {
-    const { topic, extendMode, existingNodes, existingEdges, currentTitle } = req.body;
+    const {
+      topic,
+      extendMode,
+      existingNodes,
+      existingEdges,
+      currentTitle,
+      workspaceId,
+      includeExampleFiles = true,
+    } = req.body;
+    const safeWsId = sanitizeName(typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : 'workspace1') || 'workspace1';
+    const shouldIncludeExampleFiles = includeExampleFiles !== false;
     if (!topic || typeof topic !== 'string' || topic.trim().length < 2) {
       return res.status(400).json({
         success: false,
@@ -2545,17 +2783,64 @@ app.post('/api/ai/generate-mindmap', async (req: Request, res: Response) => {
       { name: 'gemini-4-hydrogen', useLowThinking: true },
     ];
 
-    // Helper to format NodeUrlLink objects
+    // Helper to format NodeUrlLink objects (supports external URLs and workspace example file links)
     const formatLinks = (linksArray?: any[]) => {
       if (!Array.isArray(linksArray)) return undefined;
       const valid = linksArray
-        .filter(l => l && l.url && typeof l.url === 'string')
+        .filter(l => {
+          if (!l || typeof l.url !== 'string') return false;
+          const u = l.url.trim();
+          if (!u) return false;
+          return !/^(javascript|data|vbscript):/i.test(u);
+        })
         .map((l, idx) => ({
           id: `link-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-          label: (l.label || l.title || 'Reference').slice(0, 32),
+          label: String(l.label || l.title || 'Reference').slice(0, 48),
           url: l.url.trim(),
         }));
       return valid.length > 0 ? valid : undefined;
+    };
+
+    const attachExampleFilesToNodes = (
+      targetNodes: DiagramNode[],
+      files: PersistedExampleFile[],
+      fallbackNodeId?: string
+    ) => {
+      if (files.length === 0 || targetNodes.length === 0) return;
+
+      const normalizeTitle = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const fallbackNode =
+        (fallbackNodeId ? targetNodes.find(n => n.id === fallbackNodeId) : undefined) ||
+        targetNodes.find(n => n.data?.level === 0) ||
+        targetNodes[0];
+
+      files.forEach((file, idx) => {
+        const wanted = normalizeTitle(file.attachToTitle || '');
+        let matched = wanted
+          ? targetNodes.find(n => normalizeTitle(n.label || '') === wanted)
+          : undefined;
+        if (!matched && wanted) {
+          matched = targetNodes.find(n => {
+            const labelNorm = normalizeTitle(n.label || '');
+            return labelNorm && (labelNorm.includes(wanted) || wanted.includes(labelNorm));
+          });
+        }
+        const destination = matched || fallbackNode;
+        if (!destination) return;
+
+        const existingLinks = Array.isArray(destination.links) ? destination.links : [];
+        if (!existingLinks.some(l => l.url === file.url)) {
+          const linkLabel = `File: ${file.filename}`.slice(0, 48);
+          destination.links = [
+            ...existingLinks,
+            {
+              id: `file-link-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+              label: linkLabel,
+              url: file.url,
+            },
+          ];
+        }
+      });
     };
 
     // =========================================================================
@@ -2599,7 +2884,18 @@ Return a JSON object conforming to the schema with:
   - subbranches: An array of 1 to 3 sub-topics under this branch, each with:
     - title: Sub-topic name (under 4 words).
     - description: In-depth technical explanation (matching requested sentence count).
-    - links: Array of 1 to 2 authoritative external URL links where appropriate.`;
+    - links: Array of 1 to 2 authoritative external URL links where appropriate.${
+      shouldIncludeExampleFiles
+        ? `
+- exampleFiles: An array of 0 to 3 runnable companion code/example files ONLY when the prompt requests or clearly benefits from code, programs, scripts, configs, or example files (e.g. a Hello World C++ program -> "hello_world.cpp"). Each item must include:
+  - filename: Simple filename with extension and no directories (e.g. "hello_world.cpp", "app.py").
+  - language: Short language label (e.g. "cpp", "python", "javascript").
+  - description: Brief 1-sentence summary of what the file demonstrates.
+  - content: The complete, working, well-commented source code file content.
+  - attachToTitle: Exact title of the new branch or subbranch node that this file belongs to.
+If no example file is appropriate, return an empty exampleFiles array [].`
+        : ''
+    }`;
 
       const extendResponse = await generateWithGeminiFallback({
         apiKey,
@@ -2657,6 +2953,24 @@ Return a JSON object conforming to the schema with:
                   required: ['parentNodeId', 'title', 'description'],
                 },
               },
+              ...(shouldIncludeExampleFiles
+                ? {
+                    exampleFiles: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          filename: { type: Type.STRING },
+                          language: { type: Type.STRING },
+                          description: { type: Type.STRING },
+                          content: { type: Type.STRING },
+                          attachToTitle: { type: Type.STRING },
+                        },
+                        required: ['filename', 'content'],
+                      },
+                    },
+                  }
+                : {}),
             },
             required: ['newBranches'],
           },
@@ -2860,11 +3174,16 @@ Return a JSON object conforming to the schema with:
         }
       });
 
+      const createdFiles = shouldIncludeExampleFiles
+        ? await persistGeneratedExampleFiles(safeWsId, parsed.exampleFiles)
+        : [];
+      attachExampleFilesToNodes(newGeneratedNodes, createdFiles, newGeneratedNodes[0]?.id);
+
       const durationMs = Date.now() - startTime;
       logDebug(
         'success',
         'GEMINI_AI',
-        `Extended mind map with ${newGeneratedNodes.length} new nodes and ${newGeneratedEdges.length} new edges in ${durationMs}ms`
+        `Extended mind map with ${newGeneratedNodes.length} new nodes, ${newGeneratedEdges.length} new edges, and ${createdFiles.length} example file(s) in ${durationMs}ms`
       );
 
       return res.json({
@@ -2877,6 +3196,7 @@ Return a JSON object conforming to the schema with:
         addedEdges: newGeneratedEdges,
         addedNodeCount: newGeneratedNodes.length,
         addedNodeIds: newGeneratedNodes.map(n => n.id),
+        createdFiles,
         durationMs,
       });
     }
@@ -2884,7 +3204,7 @@ Return a JSON object conforming to the schema with:
     // =========================================================================
     // BRANCH B: GENERATE FRESH MIND MAP FROM SCRATCH
     // =========================================================================
-    logDebug('info', 'GEMINI_AI', `Generating fresh mind map for topic: "${topic.slice(0, 80)}..." using gemini-3.8-flash`);
+    logDebug('info', 'GEMINI_AI', `Generating fresh mind map for topic: "${topic.slice(0, 80)}..."`);
 
     const promptText = `You are an expert system architect, researcher, and knowledge mapper.
 Create a comprehensive, richly structured mind map for the following topic:
@@ -2908,7 +3228,18 @@ Return a JSON object conforming to the schema with:
   - subbranches: An array of 2 to 3 specific sub-topics/tactics/components under this branch. Each must have:
     - title: Sub-topic name (under 4 words).
     - description: In-depth technical explanation (expand to the requested sentence count, e.g. up to 10 sentences if requested).
-    - links: Array of 1 to 2 authoritative external URL links where appropriate.`;
+    - links: Array of 1 to 2 authoritative external URL links where appropriate.${
+      shouldIncludeExampleFiles
+        ? `
+- exampleFiles: An array of 0 to 3 complete, runnable companion example files ONLY when the prompt requests or clearly benefits from code, programs, scripts, configs, or sample files (for example, a Hello World C++ program should produce "hello_world.cpp" containing the full runnable C++ program). Each item must include:
+  - filename: Simple filename with extension and no directories (e.g. "hello_world.cpp", "main.py", "index.html").
+  - language: Short language identifier (e.g. "cpp", "python", "javascript").
+  - description: Brief 1-sentence summary of what the file demonstrates.
+  - content: The complete, working, well-commented source code content.
+  - attachToTitle: Exact title of the central topic, branch, or subbranch node that describes or links to this file.
+If the topic is purely conceptual and does not call for sample files, return an empty exampleFiles array [].`
+        : ''
+    }`;
 
     const response = await generateWithGeminiFallback({
       apiKey,
@@ -2979,6 +3310,24 @@ Return a JSON object conforming to the schema with:
                 required: ['title', 'description', 'subbranches'],
               },
             },
+            ...(shouldIncludeExampleFiles
+              ? {
+                  exampleFiles: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        filename: { type: Type.STRING },
+                        language: { type: Type.STRING },
+                        description: { type: Type.STRING },
+                        content: { type: Type.STRING },
+                        attachToTitle: { type: Type.STRING },
+                      },
+                      required: ['filename', 'content'],
+                    },
+                  },
+                }
+              : {}),
           },
           required: ['title', 'centralTopic', 'centralDescription', 'branches'],
         },
@@ -3290,11 +3639,16 @@ Return a JSON object conforming to the schema with:
       });
     }
 
+    const createdFiles = shouldIncludeExampleFiles
+      ? await persistGeneratedExampleFiles(safeWsId, data.exampleFiles)
+      : [];
+    attachExampleFilesToNodes(generatedNodes, createdFiles, coreId);
+
     const durationMs = Date.now() - startTime;
     logDebug(
       'success',
       'GEMINI_AI',
-      `Generated mind map "${title}" with ${generatedNodes.length} nodes and ${generatedEdges.length} edges in ${durationMs}ms`
+      `Generated mind map "${title}" with ${generatedNodes.length} nodes, ${generatedEdges.length} edges, and ${createdFiles.length} example file(s) in ${durationMs}ms`
     );
 
     res.json({
@@ -3303,6 +3657,7 @@ Return a JSON object conforming to the schema with:
       description: centralDescription,
       nodes: generatedNodes,
       edges: generatedEdges,
+      createdFiles,
       durationMs,
     });
   } catch (err: any) {

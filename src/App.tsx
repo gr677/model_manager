@@ -49,6 +49,12 @@ import { GenerateC4PythonModal, GeneratedC4ProjectResult } from './components/mo
 import { UnsavedChangesModal } from './components/modals/UnsavedChangesModal';
 import { WorkspacePrintModal } from './components/modals/WorkspacePrintModal';
 import { ImageLightboxModal } from './components/modals/ImageLightboxModal';
+import { ExampleFilePreviewModal } from './components/modals/ExampleFilePreviewModal';
+import {
+  GeneratedExampleFile,
+  OPEN_EXAMPLE_FILE_EVENT,
+  OpenExampleFileEventDetail,
+} from './utils/exampleFiles';
 import { NodeImageAttachment } from './types/diagram';
 import { workspaceService } from './services/workspaceService';
 import { CheckCircle, AlertTriangle, X, Info, Volume2, Square, Loader2 } from 'lucide-react';
@@ -180,6 +186,18 @@ export default function App() {
 
   const handleOpenImageLightbox = useCallback((image: NodeImageAttachment, allImages?: NodeImageAttachment[]) => {
     setLightboxData({ image, allImages });
+  }, []);
+
+  const [exampleFilePreview, setExampleFilePreview] = useState<{ url: string; label?: string } | null>(null);
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<OpenExampleFileEventDetail>).detail;
+      if (detail?.url) {
+        setExampleFilePreview({ url: detail.url, label: detail.label });
+      }
+    };
+    window.addEventListener(OPEN_EXAMPLE_FILE_EVENT, handler);
+    return () => window.removeEventListener(OPEN_EXAMPLE_FILE_EVENT, handler);
   }, []);
   const [navigationHistory, setNavigationHistory] = useState<
     Array<{ filename: string; diagramName: string; pageId?: string; nodeLabel?: string }>
@@ -2765,10 +2783,19 @@ export default function App() {
         isOpen={isGenerateMindmapModalOpen}
         onClose={() => setIsGenerateMindmapModalOpen(false)}
         currentPageName={currentPage.title}
+        workspaceId={activeWs.id || 'workspace1'}
         theme={settings.theme}
         existingNodes={currentPage.nodes}
         existingEdges={currentPage.edges}
-        onMindmapGenerated={(title: string, description: string, genNodes: DiagramNode[], genEdges: DiagramEdge[], isExtended?: boolean, addedNodeIds?: string[]) => {
+        onMindmapGenerated={(
+          title: string,
+          description: string,
+          genNodes: DiagramNode[],
+          genEdges: DiagramEdge[],
+          isExtended?: boolean,
+          addedNodeIds?: string[],
+          createdFiles?: GeneratedExampleFile[]
+        ) => {
           const updatedPages = document.pages.map(page => {
             if (page.id !== activePageId) return page;
             return {
@@ -2788,17 +2815,23 @@ export default function App() {
           persistDocument(updatedDoc);
           setSaveStatus('unsaved');
 
+          const fileList = Array.isArray(createdFiles) ? createdFiles : [];
+          const fileSuffix =
+            fileList.length > 0
+              ? ` and ${fileList.length} example file${fileList.length === 1 ? '' : 's'} (${fileList.map(f => f.filename).join(', ')})`
+              : '';
+
           if (isExtended && addedNodeIds && addedNodeIds.length > 0) {
             setSelectedNodeIds(addedNodeIds);
             setImageNotice({
               type: 'success',
-              message: `Added ${addedNodeIds.length} new node(s) connected to your mind map!`,
+              message: `Added ${addedNodeIds.length} new node(s) connected to your mind map${fileSuffix}!`,
             });
           } else {
             setSelectedNodeIds(genNodes.map(n => n.id));
             setImageNotice({
               type: 'success',
-              message: `Generated new mind map with ${genNodes.length} nodes!`,
+              message: `Generated new mind map with ${genNodes.length} nodes${fileSuffix}!`,
             });
           }
         }}
@@ -3147,6 +3180,14 @@ export default function App() {
         allImages={lightboxData?.allImages}
         onClose={() => setLightboxData(null)}
         onSelectImage={img => setLightboxData(prev => prev ? { ...prev, image: img } : null)}
+        theme={settings.theme}
+      />
+
+      <ExampleFilePreviewModal
+        isOpen={!!exampleFilePreview}
+        url={exampleFilePreview?.url || null}
+        label={exampleFilePreview?.label}
+        onClose={() => setExampleFilePreview(null)}
         theme={settings.theme}
       />
 

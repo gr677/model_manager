@@ -5,6 +5,7 @@
 
 import React from 'react';
 import { DiagramNode, Collaborator, getNodeChildDiagrams, NodeImageAttachment, SequenceActivationBar } from '../../types/diagram';
+import { isWorkspaceExampleUrl, openExampleFilePreview, resolveLinkHref } from '../../utils/exampleFiles';
 import {
   Table,
   CheckCircle2,
@@ -23,6 +24,7 @@ import {
   FolderOpen,
   Plus,
   ExternalLink,
+  FileCode2,
   Milestone,
   Users,
   FolderTree,
@@ -4226,30 +4228,53 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
           } flex flex-col z-30 pointer-events-auto`}
           style={{ transform: 'translateY(-100%)' }}
         >
-          {node.links.map((link, idx) => (
-            <a
-              key={link.id || idx}
-              href={link.url.startsWith('http') ? link.url : `https://${link.url}`}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={e => e.stopPropagation()}
-              title={`Open link: "${link.label}" (${link.url}) in new tab`}
-              className={`px-2 py-0.5 bg-blue-600/95 hover:bg-blue-500 text-white text-[9px] font-sans font-medium flex items-center gap-1 shadow-md border border-blue-400/40 cursor-pointer transition-all hover:scale-105 whitespace-nowrap ${
-                idx > 0 ? '-mt-px' : ''
-              } ${
-                node.links!.length === 1
-                  ? 'rounded-md'
-                  : idx === 0
-                  ? 'rounded-t-md rounded-b-none'
-                  : idx === node.links!.length - 1
-                  ? 'rounded-b-md rounded-t-none'
-                  : 'rounded-none'
-              }`}
-            >
-              <ExternalLink className="w-2.5 h-2.5 shrink-0" />
-              <span className="max-w-[120px] truncate">{link.label}</span>
-            </a>
-          ))}
+          {node.links.map((link, idx) => {
+            const isFileLink = isWorkspaceExampleUrl(link.url);
+            const roundingClass =
+              node.links!.length === 1
+                ? 'rounded-md'
+                : idx === 0
+                ? 'rounded-t-md rounded-b-none'
+                : idx === node.links!.length - 1
+                ? 'rounded-b-md rounded-t-none'
+                : 'rounded-none';
+            if (isFileLink) {
+              return (
+                <button
+                  key={link.id || idx}
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    openExampleFilePreview(link.url, link.label);
+                  }}
+                  title={`Open companion file: "${link.label}"`}
+                  className={`px-2 py-0.5 bg-emerald-600/95 hover:bg-emerald-500 text-white text-[9px] font-mono font-medium flex items-center gap-1 shadow-md border border-emerald-400/50 cursor-pointer transition-all hover:scale-105 whitespace-nowrap ${
+                    idx > 0 ? '-mt-px' : ''
+                  } ${roundingClass}`}
+                >
+                  <FileCode2 className="w-2.5 h-2.5 shrink-0" />
+                  <span className="max-w-[140px] truncate">{link.label}</span>
+                </button>
+              );
+            }
+            return (
+              <a
+                key={link.id || idx}
+                href={resolveLinkHref(link.url)}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={e => e.stopPropagation()}
+                title={`Open link: "${link.label}" (${link.url}) in new tab`}
+                className={`px-2 py-0.5 bg-blue-600/95 hover:bg-blue-500 text-white text-[9px] font-sans font-medium flex items-center gap-1 shadow-md border border-blue-400/40 cursor-pointer transition-all hover:scale-105 whitespace-nowrap ${
+                  idx > 0 ? '-mt-px' : ''
+                } ${roundingClass}`}
+              >
+                <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+                <span className="max-w-[120px] truncate">{link.label}</span>
+              </a>
+            );
+          })}
         </div>
       )}
 
@@ -4467,26 +4492,48 @@ export const NodeRenderer: React.FC<NodeRendererProps> = ({
             </div>
           )}
 
-          {/* External Links inside tooltip */}
+          {/* External Links & Companion Example Files inside tooltip */}
           {node.links && node.links.length > 0 && (
             <div className="mt-2 pt-2 border-t border-slate-800 space-y-1">
               <span className="text-[9px] uppercase font-mono text-slate-400 block font-semibold">
-                External Links ({node.links.length})
+                {node.links.some(l => isWorkspaceExampleUrl(l.url))
+                  ? `Links & Files (${node.links.length})`
+                  : `External Links (${node.links.length})`}
               </span>
               <div className="flex flex-wrap gap-1.5">
-                {node.links.map(link => (
-                  <a
-                    key={link.id}
-                    href={link.url.startsWith('http') ? link.url : `https://${link.url}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={e => e.stopPropagation()}
-                    className="px-2 py-0.5 rounded bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-300 hover:text-blue-100 text-[10px] font-sans flex items-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <ExternalLink className="w-2.5 h-2.5" />
-                    <span>{link.label}</span>
-                  </a>
-                ))}
+                {node.links.map(link => {
+                  if (isWorkspaceExampleUrl(link.url)) {
+                    return (
+                      <button
+                        key={link.id}
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          e.preventDefault();
+                          openExampleFilePreview(link.url, link.label);
+                        }}
+                        className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 hover:text-emerald-100 text-[10px] font-mono flex items-center gap-1 cursor-pointer transition-colors"
+                        title={`View or download ${link.label}`}
+                      >
+                        <FileCode2 className="w-2.5 h-2.5" />
+                        <span>{link.label}</span>
+                      </button>
+                    );
+                  }
+                  return (
+                    <a
+                      key={link.id}
+                      href={resolveLinkHref(link.url)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={e => e.stopPropagation()}
+                      className="px-2 py-0.5 rounded bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-300 hover:text-blue-100 text-[10px] font-sans flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <ExternalLink className="w-2.5 h-2.5" />
+                      <span>{link.label}</span>
+                    </a>
+                  );
+                })}
               </div>
             </div>
           )}

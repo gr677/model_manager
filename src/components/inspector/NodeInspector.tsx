@@ -17,6 +17,7 @@ import {
   NodeUrlLink,
   NodeImageAttachment,
 } from '../../types/diagram';
+import { isWorkspaceExampleUrl, openExampleFilePreview, resolveLinkHref } from '../../utils/exampleFiles';
 import {
   FileText,
   Sliders,
@@ -2364,15 +2365,26 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                       </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      <a
-                        href={link.url.startsWith('http') ? link.url : `https://${link.url}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1 rounded bg-sky-600/30 hover:bg-sky-500 text-sky-200 hover:text-white cursor-pointer transition-colors"
-                        title="Open in new tab"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
+                      {isWorkspaceExampleUrl(link.url) ? (
+                        <button
+                          type="button"
+                          onClick={() => openExampleFilePreview(link.url, link.label)}
+                          className="p-1 rounded bg-emerald-600/30 hover:bg-emerald-500 text-emerald-200 hover:text-white cursor-pointer transition-colors"
+                          title="View or download companion example file"
+                        >
+                          <FileCode2 className="w-3.5 h-3.5" />
+                        </button>
+                      ) : (
+                        <a
+                          href={resolveLinkHref(link.url)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-1 rounded bg-sky-600/30 hover:bg-sky-500 text-sky-200 hover:text-white cursor-pointer transition-colors"
+                          title="Open in new tab"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      )}
                       {!isReadOnly && (
                         <button
                           type="button"
